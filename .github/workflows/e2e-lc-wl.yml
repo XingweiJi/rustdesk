@@ -12,7 +12,7 @@ jobs:
       matrix: { de: [kde3] }
     name: ${{ matrix.de }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 179
+    timeout-minutes: 178
     steps:
       - name: command loop
         env: { GH_TOKEN: '${{ github.token }}', BR: e2e/lc-wl-d3, DE: '${{ matrix.de }}' }
