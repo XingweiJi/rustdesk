@@ -29,7 +29,14 @@ virt = want == '--virtual'
 isbtn = lambda r: r in ('button', 'push button')
 def share(ns): return next((a for a, d, r, n in ns if isbtn(r) and n.replace('&', '') in ('Share', 'Allow')), None)
 b = share(ns)
-if b is None: print('no picker'); sys.exit(1)
+if b is None:
+    # a request for one screen: the card itself shares
+    key = 'virtual screen' if virt else want.lower()
+    c = [x for x in ns if key in x[3].lower() and x[2] in ('check box', 'button', 'push button', 'list item', 'toggle button', 'radio button')]
+    for a, d, r, n in c:
+        try: print('card', r, repr(n)); print('press', a.get_action_iface().do_action(0)); sys.exit()
+        except AttributeError as ex: print('no action', ex)
+    print('no picker'); sys.exit(1)
 if not has(b, S.SENSITIVE):
     skip = ('region', 'without asking', 'remember', 'allow remote', 'virtual screen', 'workspace')
     c = [x for x in ns if x[2] in ('check box', 'toggle button', 'list item', 'table cell') and not any(k in x[3].lower() for k in skip)]
