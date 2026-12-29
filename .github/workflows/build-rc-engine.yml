@@ -266,14 +266,14 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-26-intel,
+              os: macos-15-intel,
               extra-build-args: "",
               arch: x86_64,
               vcpkg-triplet: x64-osx,
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-26,
+              os: macos-15,
               extra-build-args: "--screencapturekit",
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
@@ -293,6 +293,8 @@ jobs:
           submodules: recursive
 
       - name: Install build runtime
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           brew install llvm create-dmg
           if ! command -v pkg-config &>/dev/null; then
@@ -451,10 +453,10 @@ jobs:
           2. **macOS stuck modifier (`Command`/`Meta`) fix**: reset `Enigo` flags before `fix_modifiers`, preserve macOS native `FlagsChanged` bits (`0x20000100`) on modifier key-up, release stuck modifiers across both `Session` and `HID` event taps (with HID-source latch recovery), and release held modifiers on session handoff/disconnect.
           EOF
           )
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-assets/rustdesk-* --clobber
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" -R "$GITHUB_REPOSITORY" release-assets/rustdesk-* --clobber
           else
-            gh release create "$TAG_NAME" release-assets/* \
+            gh release create "$TAG_NAME" -R "$GITHUB_REPOSITORY" release-assets/* \
               --title "RustDesk 1.5.5 RemoteControl Engine (${TAG_NAME})" \
               --notes "$NOTES"
           fi
