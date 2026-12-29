@@ -34,6 +34,7 @@ UD
   cloud-localds seed.img user-data
 }
 boot_vm() { # display device
+  sudo rm -f $W/mon.sock
   sudo qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m ${MEM:-11000} $1 -display none -drive file=vm.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:21118-:21118 -device virtio-net-pci,netdev=n0 \
     -device qemu-xhci -device usb-tablet -monitor unix:$W/mon.sock,server,nowait -serial file:$O/serial.log -daemonize
@@ -79,3 +80,11 @@ rlogs() { vm "for f in \$(ls -t /home/alice/.local/share/logs/RustDesk/server/*.
 cpu() { vm "p=\$(pgrep -f '^/usr/(share|lib)/rustdesk/rustdesk --server' | tail -1); a=\$(awk '{print \$14+\$15}' /proc/\$p/stat); sleep $1; b=\$(awk '{print \$14+\$15}' /proc/\$p/stat); echo \"server cpu \$(( (b-a)*100/($1*100) ))% of one core over $1 s\""; }
 CHARS='abcXYZ0189.,;:!?@#$%&*()-_=+[]{}<>/'
 keys_seen() { vm "grep KEY /tmp/pat.log | awk '{print \$3}' | grep -vE '^(Shift|Control|Alt|ISO)' | tr '\n' ' '"; echo; }
+# heads <WxH> ... : restarts the guest with one more output per argument
+heads() {
+  vm 'systemctl poweroff' || true; for i in $(seq 40); do pgrep -x qemu-system-x86 >/dev/null || pgrep -f 'qemu-system-x86_64 -enable' >/dev/null || break; sleep 1; done; sleep 2; sudo pkill -9 -f 'qemu-system-x86_64 -enable'; sleep 1; pkill -f vnchead.py
+  local v= n=0 a; for a in "$@"; do n=$((n+1)); v="$v -vnc 127.0.0.1:$n,display=vga0,head=$n"; done
+  boot_vm "-device virtio-vga,id=vga0,max_outputs=$((n+1)),xres=${XR:-1920},yres=${YR:-1080} $v"; n=0
+  for a in "$@"; do n=$((n+1)); (setsid nohup python3 $F/vnchead.py $((5900+n)) ${a%x*} ${a#*x} > vnc$n.log 2>&1 &); done; sleep 25; cat vnc*.log; vm 'grep -H . /sys/class/drm/card*-*/status'
+}
+screenh() { mon "screendump /tmp/q$2.png -f png vga0 $2"; sleep 1; sudo cp /tmp/q$2.png $O/screen-$1-head$2.png; sudo chmod a+r $O/screen-$1-head$2.png; echo "screen $1 head $2: $(identify -format '%wx%h %k colours' $O/screen-$1-head$2.png)"; }
