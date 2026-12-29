@@ -8,6 +8,15 @@ on:
         required: true
         default: "1.5.5-rc.1"
         type: string
+      platforms:
+        description: "Platforms to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
   push:
     tags:
       - "1.5.5-rc.*"
@@ -31,13 +40,27 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       tag_name: ${{ steps.tag.outputs.tag_name }}
+      run_windows: ${{ steps.tag.outputs.run_windows }}
+      run_macos: ${{ steps.tag.outputs.run_macos }}
     steps:
       - id: tag
         run: |
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            PLAT="all"
           else
             echo "tag_name=${{ github.event.inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+            PLAT="${{ github.event.inputs.platforms || 'all' }}"
+          fi
+          if [[ "$PLAT" == "all" || "$PLAT" == "windows" ]]; then
+            echo "run_windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_windows=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$PLAT" == "all" || "$PLAT" == "macos" ]]; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_macos=false" >> "$GITHUB_OUTPUT"
           fi
 
   generate-bridge:
@@ -46,6 +69,8 @@ jobs:
       use-cache: true
 
   build-RustDeskTempTopMostWindow:
+    needs: [meta]
+    if: needs.meta.outputs.run_windows == 'true'
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       upload-artifact: true
@@ -56,7 +81,8 @@ jobs:
 
   build-windows-x64:
     name: Windows x64 MSI
-    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    needs: [meta, build-RustDeskTempTopMostWindow, generate-bridge]
+    if: needs.meta.outputs.run_windows == 'true'
     runs-on: windows-2022
     steps:
       - name: Export GitHub Actions cache environment variables
@@ -79,7 +105,7 @@ jobs:
           path: ./
 
       - name: Install LLVM and Clang
-        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818abf0
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0
         with:
           version: ${{ env.LLVM_VERSION }}
 
@@ -218,7 +244,8 @@ jobs:
 
   build-macos:
     name: macOS ${{ matrix.job.arch }} DMG
-    needs: [generate-bridge]
+    needs: [meta, generate-bridge]
+    if: needs.meta.outputs.run_macos == 'true'
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -380,11 +407,13 @@ jobs:
   publish-release:
     name: Publish Prebuilt Engine Release
     needs: [meta, build-windows-x64, build-macos]
+    if: always() && needs.meta.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-22.04
     steps:
-      - name: Download all engine artifacts
+      - name: Download engine artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
+          pattern: engine-*
           path: release-assets
           merge-multiple: true
 
@@ -410,7 +439,7 @@ jobs:
           EOF
           )
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-assets/* --clobber
+            gh release upload "$TAG_NAME" release-assets/rustdesk-* --clobber
           else
             gh release create "$TAG_NAME" release-assets/* \
               --title "RustDesk 1.5.5 RemoteControl Engine (${TAG_NAME})" \
