@@ -25,6 +25,7 @@ ns = nodes()
 if want == 'dump':
     for a, d, r, n in ns: print('  ' * d + r, repr(n), 'checked' if has(a, S.CHECKED) else '', '' if has(a, S.SENSITIVE) else 'off')
     sys.exit()
+virt = want == '--virtual'
 isbtn = lambda r: r in ('button', 'push button')
 def share(ns): return next((a for a, d, r, n in ns if isbtn(r) and n.replace('&', '') in ('Share', 'Allow')), None)
 b = share(ns)
@@ -32,6 +33,7 @@ if b is None: print('no picker'); sys.exit(1)
 if not has(b, S.SENSITIVE):
     skip = ('region', 'without asking', 'remember', 'allow remote', 'virtual screen', 'workspace')
     c = [x for x in ns if x[2] in ('check box', 'toggle button', 'list item', 'table cell') and not any(k in x[3].lower() for k in skip)]
+    if virt: c = [x for x in ns if x[2] in ('check box', 'toggle button', 'list item') and 'virtual' in x[3].lower() and 'new' in x[3].lower() + ' new' and 'Virtual-' not in x[3]]
     c.sort(key=lambda x: want not in x[3])
     print('candidates', [(r, n) for _, _, r, n in c][:6])
     for a, d, r, n in c:

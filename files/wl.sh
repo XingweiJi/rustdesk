@@ -63,7 +63,7 @@ ldd \$(dirname \$R)/lib/librustdesk.so | grep "not found"
 for h in /root /home/alice; do mkdir -p \$h/.config/rustdesk; printf "password = '$RDPW'\nsalt = 'abcdef'\n" > \$h/.config/rustdesk/RustDesk.toml
 printf "[options]\ndirect-server = 'Y'\ncustom-rendezvous-server = '127.0.0.1'\nallow-auto-update = 'N'\nverification-method = 'use-permanent-password'\nenable-check-update = 'N'\n" > \$h/.config/rustdesk/RustDesk2.toml; done; chown -R alice: /home/alice/.config
 systemctl daemon-reload; systemctl enable rustdesk 2>/dev/null; systemctl start rustdesk; sleep 8
-for kv in "custom-rendezvous-server 127.0.0.1" "direct-server Y" "allow-auto-update N" "verification-method use-permanent-password"; do timeout 10 rustdesk --option \$kv >/dev/null 2>&1; done
+for kv in "custom-rendezvous-server 127.0.0.1" "direct-server Y" "allow-auto-update N" "verification-method use-permanent-password" "approve-mode password" "allow-hide-cm Y"; do timeout 10 rustdesk --option \$kv >/dev/null 2>&1; done
 timeout 10 rustdesk --password $RDPW 2>&1 | tail -1; sleep 1; systemctl restart rustdesk; sleep 12; grep -c direct-server /root/.config/rustdesk/RustDesk2.toml /home/alice/.config/rustdesk/RustDesk2.toml
 X
   where
@@ -74,3 +74,8 @@ patlog() { vm "grep -E '${1:-BTN|KEY}' /tmp/pat.log | tail -${2:-20}"; }
 share_bg() { rm -f /tmp/share.txt; ( for i in $(seq ${2:-14}); do sleep 1; sess "python3 /usr/local/bin/share.py ${1:-Virtual-1}" > /tmp/s1.txt 2>&1; grep -qv "no picker" /tmp/s1.txt && { echo "t+$i"; cat /tmp/s1.txt; } >> /tmp/share.txt; grep -q "^press" /tmp/s1.txt && [ -z "$KEEP" ] && break; done ) & }
 share_log() { wait; echo "-- picker:"; cat /tmp/share.txt 2>/dev/null || echo "none appeared"; }
 rlogs() { vm "for f in \$(ls -t /home/alice/.local/share/logs/RustDesk/server/*.log /root/.local/share/logs/RustDesk/service/*.log 2>/dev/null | head -${2:-2}); do echo \"== \$f\"; grep -aE '${1:-ERROR|WARN|panic|ortal|ipewire|DISPLAY|ompositor}' \$f | grep -avE 'heartbeat|STUN|nat:|HTTP|TCP proxy|hwcodec|Audit' | tail -14 | cut -c1-230; done"; }
+
+# cpu <seconds>: CPU share of the --server process and of the whole machine
+cpu() { vm "p=\$(pgrep -f '^/usr/(share|lib)/rustdesk/rustdesk --server' | tail -1); a=\$(awk '{print \$14+\$15}' /proc/\$p/stat); sleep $1; b=\$(awk '{print \$14+\$15}' /proc/\$p/stat); echo \"server cpu \$(( (b-a)*100/($1*100) ))% of one core over $1 s\""; }
+CHARS='abcXYZ0189.,;:!?@#$%&*()-_=+[]{}<>/'
+keys_seen() { vm "grep KEY /tmp/pat.log | awk '{print \$3}' | grep -vE '^(Shift|Control|Alt|ISO)' | tr '\n' ' '"; echo; }
