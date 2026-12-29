@@ -1,0 +1,24 @@
+name: e2e-desktops
+# throwaway: the nightly (master c3ba6f9b8) in KVM guests with real display managers
+on:
+  push:
+    branches: ['e2e/linux-grab']
+permissions: { contents: read, actions: read }
+jobs:
+  t:
+    strategy:
+      fail-fast: false
+      matrix: { s: [grab, trinity] }
+    name: ${{ matrix.s }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set +e
+          bash s/${{ matrix.s }}.sh 2>&1 | tee result.txt
+          mkdir -p up; tar cz out | openssl smime -encrypt -aes256 -binary -outform DER -out up/out.tgz.p7 files/cert.pem; cp result.txt up/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'r-${{ matrix.s }}', path: up, retention-days: 3 }
