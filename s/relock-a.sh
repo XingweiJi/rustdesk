@@ -37,18 +37,9 @@ al sh -c '"gsettings list-recursively apps.light-locker; xfconf-query -c xfce4-p
 lock() { al light-locker-command -l; sleep $1; echo -n "locked: "; st; }
 local_unlock() { for c in $(echo "$OSPW" | grep -o .) ret; do mon "sendkey $c"; sleep 0.15; done; }
 watch_() { for t in 3 6 6 10 15; do sleep $t; echo -n "  +$t s: "; st; done; }
-for W in 60; do al xset s $W $W; al xset q | grep -A1 -i "screen saver"
-echo "#### A: keyboard of the computer, no input afterwards"; lock 100; local_unlock; watch_
-al xset s reset
-echo "#### B: keyboard of the computer, mouse moved afterwards"; lock 100; local_unlock; sleep 1.5; for i in $(seq 12); do mon "mouse_move 5 5"; sleep 0.3; mon "mouse_move -5 -5"; sleep 0.3; done; watch_
-al xset s reset
-echo "#### C: RustDesk, no input afterwards"; lock 100; ctl C 45 "$OSPW"; st
-al xset s reset
-echo "#### D: RustDesk, pointer moved in the new connection"; lock 100; MOVE=1 ctl D 45 "$OSPW"; st
-al xset s reset
-echo "#### E: RustDesk, no input, screen saver reset 4 s after the password"; lock 100; (sleep 11; al xset s reset) & ctl E 45 "$OSPW"; st
-al xset s reset
-echo "#### F: locked for less than the screen saver time"; lock 25; ctl F 45 "$OSPW"; st
-done
-echo "#### G: screen saver off"; al xset s off; lock 100; ctl G 45 "$OSPW"; st
-vm 'journalctl -b --no-pager | grep -i "light-locker" | tail -20'
+al xset s 60 60; al xset q | grep -i "timeout"
+clean() { for _c in 1 2 3; do st | grep -q "Name=alice Display=:0 Class=user Active=yes" && break; local_unlock; sleep 2; al xset s reset; sleep 12; done; al xset s reset; echo -n "start: "; st; }
+echo "#### A: keyboard of the computer, no input afterwards"; clean; lock 100; local_unlock; watch_
+echo "#### B: keyboard of the computer, mouse moved afterwards"; clean; lock 100; local_unlock; sleep 1.5; for i in $(seq 12); do mon "mouse_move 5 5"; sleep 0.3; mon "mouse_move -5 -5"; sleep 0.3; done; watch_
+echo "#### A2: as A"; clean; lock 100; local_unlock; watch_
+echo "#### G: RustDesk, screen saver off"; clean; al xset s off; lock 100; ctl G 45 "$OSPW"; st
