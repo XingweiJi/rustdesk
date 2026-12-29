@@ -18,5 +18,5 @@ chmod 644 /tmp/dlg.js'
 dlg() { sess 'q=$(command -v qdbus6 || echo /usr/lib/qt6/bin/qdbus); $q org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript d >/dev/null; $q org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript /tmp/dlg.js d >/dev/null; t=$(date +%s.%N); $q org.kde.KWin /Scripting org.kde.kwin.Scripting.start; sleep .6; journalctl --user --since @$t --no-pager -o cat | grep "DLG " | tail -1 | sed "s/.*DLG/DLG/"'; }
 share_bg() { rm -f /tmp/share.txt; ( for i in $(seq ${2:-14}); do sleep 1; set -- "$1" $(dlg); [ "$2" = DLG ] || { set -- "$1"; continue; }
    sleep 1; at() { echo $(( ($X + $1) * 1919 / ($W2 - 1) )) $(( ($Y + $2) * 1079 / ($H2 - 1) )); }; X=$3 Y=$4 W2=$5 H2=$6
-   case $1 in --all) p="$(at 344 201) $(at 701 201)";; Virtual-2) p=$(at 701 201);; *) p=$(at 344 201);; esac
+   case $1 in --all) p="$(at 190 290) $(at 548 290)";; Virtual-2) p=$(at 548 290);; *) p=$(at 190 290);; esac
    echo "dialog at $X,$Y of $W2 x $H2" > /tmp/share.txt; vm "python3 /usr/local/bin/absclick.py $p"; [ -n "$SHOTDLG" ] && { screenh dlg-$SHOTDLG 0; screenh dlg-$SHOTDLG 1; } >> /tmp/share.txt; vm "python3 /usr/local/bin/absclick.py $(at 591 734)"; echo "clicked $p, Share" >> /tmp/share.txt; break; done ) & }
