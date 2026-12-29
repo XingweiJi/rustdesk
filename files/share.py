@@ -33,6 +33,7 @@ if b is None:
     # a request for one screen: the card itself shares
     key = 'virtual screen' if virt else want.lower()
     c = [x for x in ns if key in x[3].lower() and x[2] in ('check box', 'button', 'push button', 'list item', 'toggle button', 'radio button')]
+    c.sort(key=lambda x: x[2] not in ('button', 'push button'))
     for a, d, r, n in c:
         try: print('card', r, repr(n)); print('press', a.get_action_iface().do_action(0)); sys.exit()
         except AttributeError as ex: print('no action', ex)
