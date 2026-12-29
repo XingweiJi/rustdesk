@@ -3,18 +3,19 @@ name: e2e-desktops
 on:
   push:
     branches: ['e2e/linux-desktops']
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 jobs:
   t:
     strategy:
       fail-fast: false
-      matrix: { s: [lightdm, cinnamon, sddm, startx, xfce-scale] }
+      matrix: { s: [sddm, startx, xfce-scale, grab, trinity, mint213, debian12] }
     name: ${{ matrix.s }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
           set +e
           bash s/${{ matrix.s }}.sh 2>&1 | tee result.txt
           mkdir -p up; tar cz out | openssl smime -encrypt -aes256 -binary -outform DER -out up/out.tgz.p7 files/cert.pem; cp result.txt up/
