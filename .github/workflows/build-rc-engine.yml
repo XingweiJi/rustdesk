@@ -37,7 +37,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag_name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+            echo "tag_name=${{ github.event.inputs.release_tag }}" >> "$GITHUB_OUTPUT"
           fi
 
   generate-bridge:
@@ -50,7 +50,9 @@ jobs:
     with:
       upload-artifact: true
       target: windows-2022
+      configuration: Release
       platform: x64
+      target_version: Windows10
 
   build-windows-x64:
     name: Windows x64 MSI
