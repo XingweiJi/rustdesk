@@ -1,0 +1,33 @@
+name: e2e-distros
+# throwaway: the nightly packages (master c3ba6f9b8) on other Linux distributions
+on:
+  push:
+    branches: ['e2e/linux-portal']
+permissions: { contents: read }
+jobs:
+  t:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: portal, img: portal.sh }
+    name: ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: test
+
+        run: |
+          set +e
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq --no-install-recommends imagemagick python3-protobuf protobuf-compiler >/dev/null
+          mkdir -p pkg py; cd pkg
+          B=https://github.com/rustdesk/rustdesk/releases/download/nightly
+          curl -fsSLo rd.deb $B/rustdesk-1.5.5-x86_64.deb; curl -fsSLo rd.rpm $B/rustdesk-1.5.5-0.x86_64.rpm; curl -fsSLo rd-suse.rpm $B/rustdesk-1.5.5-0.x86_64-suse.rpm
+          curl -fsSLo rd.pkg.tar.zst $B/rustdesk-1.5.5-0-x86_64.pkg.tar.zst; curl -fsSLo rd.AppImage $B/rustdesk-1.5.5-x86_64.AppImage; chmod +x rd.AppImage; sha256sum *; cd ..
+          cp files/rd.py files/session.py files/message.proto py/; (cd py; protoc --python_out=. message.proto)
+          bash files/${{ matrix.img }} 2>&1 | tee result.txt
+          mkdir -p up; tar cz out | openssl smime -encrypt -aes256 -binary -outform DER -out up/out.tgz.p7 files/cert.pem; cp result.txt up/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'r-${{ matrix.n }}', path: up, retention-days: 3 }
