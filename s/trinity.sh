@@ -8,6 +8,6 @@ ls /opt/trinity/bin | grep -E "^twin$|starttde"; dpkg -l twin-trinity | tail -1
 X
 rustdesk; xsession /opt/trinity/bin/twin; reboot 40; options; sleep 5
 for m in move resize; do drag nightly $m; done
-vm 'mkdir -p /home/alice/.trinity/share/config; printf "[Windows]\nMoveMode=Transparent\nResizeMode=Transparent\n" > /home/alice/.trinity/share/config/twinrc; chown -R alice: /home/alice/.trinity; pkill -u alice Xorg'; sleep 14
+vm 'mkdir -p /home/alice/.trinity/share/config; printf "[Windows]\nMoveMode=Transparent\nResizeMode=Transparent\n" > /home/alice/.trinity/share/config/twinrc; chown -R alice: /home/alice/.trinity'; reboot 35
 for m in move resize; do drag nightly-transparent $m; done
 fix linux-x11-server-grab; sleep 12; for m in move resize; do drag fixed-transparent $m; done
