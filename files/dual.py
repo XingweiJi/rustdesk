@@ -111,6 +111,10 @@ for step in [x.strip() for x in sys.argv[2].split(';') if x.strip()]:
             for i in range(len(c.disp)): print('SHOW both display %d picture %s shows %s frames +%d' % (i, (c.pic[i].width, c.pic[i].height) if i in c.pic else None, shows(c.pic.get(i)), c.n.get(i, 0) - n.get(i, 0)), flush=True)
             for f in PTS:
                 for i in range(len(c.disp)): click(c, i, *f, 'both')
+        elif op == 'tog':
+            n = dict(c.n)
+            for i in range(len(c.disp)): click(c, i, .7, .7, 'toggle')
+            c.pump(3); print('AFTER A CHANGE', ' '.join('display %d: %s, frames +%d;' % (i, 'picture' if i in c.pic else 'NO PICTURE', c.n.get(i, 0) - n.get(i, 0)) for i in range(len(c.disp))), flush=True)
         elif op == 'stat':
             n = dict(c.n); c.pump(float(a[0])); print('STAT', ' '.join('display %d: %s, frames +%d;' % (i, 'picture' if i in c.pic else 'NO PICTURE', c.n.get(i, 0) - n.get(i, 0)) for i in range(len(c.disp))), flush=True)
         elif op == 'listen':
