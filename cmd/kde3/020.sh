@@ -1,4 +1,5 @@
 . $W/src/files/dualrun.sh
+sess "python3 /usr/local/bin/layout.py"; 
 for v in 1.4.6; do echo "########## $v"; rd $v | tail -2
  while IFS='|' read -r -u 3 n a b; do lay $n "$a" "$b"; for s in Virtual-1 Virtual-2; do one $v $n $s each; done; one $v $n all "each; both"; done 3<<L
 A-side-by-side|1920x1080 0,0 1 p|1920x1080 1920,0 1

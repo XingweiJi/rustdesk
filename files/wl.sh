@@ -45,6 +45,7 @@ arch_vm() { # packages
   echo "3de1de012f79d1a1f7b06be245563f37074f02502361016419e3dcb35e64cb29  base.img" | sha256sum -c || return 1
   qemu-img create -q -f qcow2 -F qcow2 -b base.img vm.qcow2 40G
   boot_vm "${DISPDEV:--device virtio-vga,max_outputs=2,xres=1920,yres=1080}"
+  [ -n "$ARCHIVE" ] && archive $ARCHIVE
   vm "pacman -Syu --noconfirm --needed $1 sddm gtk3 python-gobject python-cairo python-dbus at-spi2-core pipewire wireplumber gst-plugin-pipewire gst-plugins-base gst-plugins-good xdotool libappindicator-gtk3 libpulse libva alsa-lib libxcb libxfixes wl-clipboard ttf-dejavu sudo > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -2 /tmp/pacman.log; ln -sf libxdo.so.4 /usr/lib/libxdo.so.3"
   vmcp $F/pat.py $F/share.py root@127.0.0.1:/usr/local/bin/; vm 'chmod 755 /usr/local/bin/*.py; echo "* hard core unlimited" > /dev/null'
 }
@@ -105,4 +106,9 @@ for kv in "custom-rendezvous-server 127.0.0.1" "direct-server Y" "allow-auto-upd
 timeout 10 rustdesk --password $RDPW 2>&1 | tail -1; sleep 1; svc restart; sleep 12
 X
   where
+}
+# archive YYYY/MM/DD : puts the guest on the Arch packages of that day
+archive() {
+  vm "echo 'Server = https://archive.archlinux.org/repos/$1/\$repo/os/\$arch' > /etc/pacman.d/mirrorlist; sed -i 's/^SigLevel.*/SigLevel = Never/; s/^#ParallelDownloads.*/ParallelDownloads = 8/' /etc/pacman.conf; grep -q ^DisableDownloadTimeout /etc/pacman.conf || sed -i 's/^\[options\]/[options]\nDisableDownloadTimeout/' /etc/pacman.conf; systemctl disable --now reflector.timer reflector 2>/dev/null; cat /etc/pacman.d/mirrorlist
+   for i in 1 2 3; do pacman -Syyuu --noconfirm > /tmp/arch.log 2>&1 && break; tail -3 /tmp/arch.log; done; tail -2 /tmp/arch.log; pacman -Q linux glibc"
 }
