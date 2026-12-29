@@ -1,0 +1,1 @@
+cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -fd
