@@ -6,7 +6,9 @@ btn = sorted({(float(t), l, float(x), float(y)) for t, l, x, y in re.findall(r'^
 shows = {}; ok = bad = 0
 for l in open(sys.argv[1]):
     m = re.match(r'SHOW (both )?display (\d+).*shows (\S+)', l)
-    if m: shows[m[2]] = m[3]; print('  ' + l.strip())
+    if m:
+        if m[3] != 'nothing' or m[2] not in shows: shows[m[2]] = m[3]
+        print('  ' + l.strip())
     m = re.match(r'SENT ([\d.]+) (\w+) display (\d) frac ([\d.]+) ([\d.]+) xy (-?\d+) (-?\d+) \| (.*)', l)
     if not m: continue
     t, tag, i, fx, fy = float(m[1]), m[2], m[3], float(m[4]), float(m[5]); v = shows.get(i, '?')[-1]
