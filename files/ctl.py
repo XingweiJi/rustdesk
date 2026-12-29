@@ -42,6 +42,7 @@ while time.time() - T0 < seconds:
                 for part in text.split('|'):
                     for ch in part: press(c, ch)
                     press(c, None); time.sleep(1.5)
+            if os.environ.get('MOVE') and n > 1: c.send(pb.Message(mouse_event=pb.MouseEvent(mask=0, x=300 + int(time.time() * 20) % 200, y=300)))
             try: m = c.recv(0.5)
             except TimeoutError: continue
             k = m.WhichOneof('union')
