@@ -8,7 +8,7 @@ jobs:
   t:
     strategy:
       fail-fast: false
-      matrix: { s: [trinity] }
+      matrix: { s: [grab, trinity] }
     name: ${{ matrix.s }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
