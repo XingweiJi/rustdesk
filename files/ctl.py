@@ -31,8 +31,9 @@ while time.time() - T0 < seconds:
         while time.time() - T0 < seconds:
             if text and not typed and time.time() - t1 > 5:
                 typed = True; log('typing')
-                for ch in text: key(c, chr=ord(ch))
-                key(c, control_key=pb.Return)
+                for part in text.split('|'):
+                    for ch in part: key(c, chr=ord(ch))
+                    key(c, control_key=pb.Return); time.sleep(1.5)
             try: m = c.recv(0.5)
             except TimeoutError: continue
             k = m.WhichOneof('union')

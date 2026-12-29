@@ -35,14 +35,22 @@ UD
   wait_ssh; vm 'cloud-init status --wait; uname -r; . /etc/os-release; echo $PRETTY_NAME'
 }
 pkgs() { vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -yq $* > /tmp/apt.log 2>&1; echo apt=\$?; tail -2 /tmp/apt.log"; }
-rustdesk() { # the settings are there before the first start
+rustdesk() {
   vmcp rd.deb root@127.0.0.1:/root/rd.deb
   vmsh <<X
-for h in /root /home/alice; do mkdir -p \$h/.config/rustdesk
-printf "password = '$RDPW'\n" > \$h/.config/rustdesk/RustDesk.toml
-printf "[options]\ndirect-server = 'Y'\ncustom-rendezvous-server = '127.0.0.1'\nallow-auto-update = 'N'\nverification-method = 'use-permanent-password'\n" > \$h/.config/rustdesk/RustDesk2.toml; done
-chown -R alice: /home/alice/.config; export DEBIAN_FRONTEND=noninteractive
-apt-get install -yq /root/rd.deb > /tmp/rd.log 2>&1; echo rustdesk=\$?; systemctl is-active rustdesk
+export DEBIAN_FRONTEND=noninteractive; apt-get install -yq /root/rd.deb > /tmp/rd.log 2>&1; echo rustdesk=\$?; sleep 5; systemctl is-active rustdesk
+X
+}
+options() { # after the first boot with a display: settings written before the first start are reset
+  vmsh <<X
+rustdesk --option custom-rendezvous-server 127.0.0.1; rustdesk --option direct-server Y; rustdesk --option allow-auto-update N; rustdesk --option verification-method use-permanent-password
+rustdesk --password $RDPW; sleep 2; systemctl restart rustdesk; sleep 10; grep -E "direct-server|custom-rend" /root/.config/rustdesk/RustDesk2.toml; ss -ltnp | grep 21118 | cut -c1-120
+X
+}
+# runs a command in alice's X session: xs <process of the session> <command>
+xs() { vmsh <<X
+P=\$(pgrep -u alice -x "$1" | head -1); while IFS= read -r -d '' v; do case \$v in DISPLAY=*|XAUTHORITY=*|DBUS_SESSION*|XDG_*|HOME=*|USER=*|LOGNAME=*|PATH=*) export "\$v";; esac; done < /proc/\$P/environ
+cd /home/alice; setpriv --reuid=alice --regid=alice --init-groups bash -c '$2'
 X
 }
 reboot() { vm 'systemctl reboot' || true; sleep 12; wait_ssh; sleep ${1:-25}; }
