@@ -1,6 +1,6 @@
 . $W/src/files/dualrun.sh
 for v in nightly; do echo "########## $v"; rd $v | tail -2
- while IFS='|' read -r n a b; do lay $n "$a" "$b"; for s in Virtual-1 Virtual-2; do one $v $n $s each; done; one $v $n all "each; both"; done <<L
+ while IFS='|' read -r -u 3 n a b; do lay $n "$a" "$b"; for s in Virtual-1 Virtual-2; do one $v $n $s each; done; one $v $n all "each; both"; done 3<<L
 A-side-by-side|1920x1080 0,0 1 p|1920x1080 1920,0 1
 B-second-1.25|1920x1080 0,0 1 p|1920x1080 1920,0 1.25
 C-second-1.5|1920x1080 0,0 1 p|2560x1440 1920,0 1.5
