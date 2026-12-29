@@ -44,7 +44,7 @@ arch_vm() { # packages
   echo "3de1de012f79d1a1f7b06be245563f37074f02502361016419e3dcb35e64cb29  base.img" | sha256sum -c || return 1
   qemu-img create -q -f qcow2 -F qcow2 -b base.img vm.qcow2 40G
   boot_vm "${DISPDEV:--device virtio-vga,max_outputs=2,xres=1920,yres=1080}"
-  vm "pacman -Syu --noconfirm --needed $1 sddm gtk3 python-gobject python-cairo at-spi2-core pipewire wireplumber gst-plugin-pipewire gst-plugins-base gst-plugins-good xdotool libappindicator-gtk3 libpulse libva alsa-lib libxcb libxfixes wl-clipboard ttf-dejavu sudo > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -2 /tmp/pacman.log; ln -sf libxdo.so.4 /usr/lib/libxdo.so.3"
+  vm "pacman -Syu --noconfirm --needed $1 sddm gtk3 python-gobject python-cairo python-dbus at-spi2-core pipewire wireplumber gst-plugin-pipewire gst-plugins-base gst-plugins-good xdotool libappindicator-gtk3 libpulse libva alsa-lib libxcb libxfixes wl-clipboard ttf-dejavu sudo > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -2 /tmp/pacman.log; ln -sf libxdo.so.4 /usr/lib/libxdo.so.3"
   vmcp $F/pat.py $F/share.py root@127.0.0.1:/usr/local/bin/; vm 'chmod 755 /usr/local/bin/*.py; echo "* hard core unlimited" > /dev/null'
 }
 autologin() { vm "mkdir -p /etc/sddm.conf.d; printf '[Autologin]\nUser=alice\nSession=$1\n' > /etc/sddm.conf.d/a.conf; systemctl enable sddm; systemctl set-default graphical.target"; }
