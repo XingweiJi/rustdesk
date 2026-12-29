@@ -5,7 +5,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk
 lab, X, Y = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 MARK = {'1': (1, .5, 0), '2': (.5, 0, 1)}[lab]
-box = .5
+box = .5; last = 0
 def log(*a): print('%.2f' % time.time(), *a, flush=True)
 def draw(w, cr):
     a = w.get_allocation(); W, H = a.width, a.height
@@ -23,7 +23,8 @@ win = Gtk.Window(); win.set_title('pat2-' + lab); d = Gtk.DrawingArea(); win.add
 win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
 def btn(w, e):
     log('BTN', lab, '%.1f' % e.x, '%.1f' % e.y)
-    if os.environ.get('TOGGLE'): global box; box = .55 if box == .5 else .5; d.queue_draw()
+    global box, last
+    if os.environ.get('TOGGLE') and e.time != last: last = e.time; box = .6 if box == .5 else .5; log('BOX', box); d.queue_draw()
 win.connect('button-press-event', btn)
 win.connect('configure-event', lambda w, e: log('SIZE', e.width, e.height))
 win.connect('destroy', Gtk.main_quit); win.show_all(); win.fullscreen_on_monitor(scr, n); win.present(); Gtk.main()
