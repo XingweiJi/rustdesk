@@ -1,0 +1,1 @@
+docker run --rm --entrypoint bash rustdesk/makepkg:latest -c 'echo "image: $(. /etc/os-release; echo $PRETTY_NAME)"; pacman -Q libpulse; for d in gtk3 xdotool libxcb libxfixes alsa-lib libpulse libva libappindicator-gtk3 gst-plugins-base gst-plugin-pipewire; do pacman -T $d > /dev/null && echo "$d: present" || echo "$d: MISSING"; done'
