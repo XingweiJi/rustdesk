@@ -39,7 +39,7 @@ while time.time() - T0 < seconds:
             try: m = c.recv(0.5)
             except TimeoutError: continue
             k = m.WhichOneof('union')
-            if k == 'video_frame' and m.video_frame.WhichOneof('union') == 'vp8s': data += [f.data for f in m.video_frame.vp8s.frames]
+            if k == 'video_frame' and m.video_frame.WhichOneof('union') == 'vp8s' and m.video_frame.display == int(os.environ.get('DISP') or 0): data += [f.data for f in m.video_frame.vp8s.frames]
             elif k == 'message_box': log('message box:', m.message_box.title, '/', m.message_box.text)
             elif k == 'login_response': log('login response', str(m)[:200])
         c.close()
