@@ -25,7 +25,7 @@ ns = nodes()
 if want == 'dump':
     for a, d, r, n in ns: print('  ' * d + r, repr(n), 'checked' if has(a, S.CHECKED) else '', '' if has(a, S.SENSITIVE) else 'off')
     sys.exit()
-virt = want == '--virtual'
+virt = want == '--virtual'; every = want == '--all'
 isbtn = lambda r: r in ('button', 'push button')
 def share(ns): return next((a for a, d, r, n in ns if isbtn(r) and n.replace('&', '') in ('Share', 'Allow')), None)
 b = share(ns)
@@ -43,13 +43,14 @@ if not has(b, S.SENSITIVE):
     c = [x for x in ns if x[2] in ('check box', 'toggle button', 'list item', 'table cell') and not any(k in x[3].lower() for k in skip)]
     if virt: c = [x for x in ns if x[2] in ('check box', 'toggle button', 'list item') and 'virtual' in x[3].lower() and 'new' in x[3].lower() + ' new' and 'Virtual-' not in x[3]]
     c.sort(key=lambda x: want not in x[3])
+    if every: c = [x for x in c if 'Virtual-' in x[3] and x[2] in ('check box', 'toggle button')]
     print('candidates', [(r, n) for _, _, r, n in c][:6])
     for a, d, r, n in c:
         try: ok = a.get_action_iface().do_action(0)
         except Exception as ex: ok = str(ex)
         time.sleep(0.5); b = share(nodes())
         print('toggle', r, repr(n), ok)
-        if b is not None and has(b, S.SENSITIVE): break
+        if not every and b is not None and has(b, S.SENSITIVE): break
 b = share(nodes())
 if b is not None and has(b, S.SENSITIVE): print('press', b.get_action_iface().do_action(0))
 else: print('Share stays disabled'); sys.exit(1)
