@@ -10,7 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: ubuntu2404, img: 'ubuntu:24.04', f: apt, x: '' }
+          - { n: nixos, img: nix.sh }
+          - { n: fedora38old, img: old.sh }
     name: ${{ matrix.n }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -26,7 +27,7 @@ jobs:
           curl -fsSLo rd.deb $B/rustdesk-1.5.5-x86_64.deb; curl -fsSLo rd.rpm $B/rustdesk-1.5.5-0.x86_64.rpm; curl -fsSLo rd-suse.rpm $B/rustdesk-1.5.5-0.x86_64-suse.rpm
           curl -fsSLo rd.pkg.tar.zst $B/rustdesk-1.5.5-0-x86_64.pkg.tar.zst; curl -fsSLo rd.AppImage $B/rustdesk-1.5.5-x86_64.AppImage; chmod +x rd.AppImage; sha256sum *; cd ..
           cp files/rd.py files/session.py files/message.proto py/; (cd py; protoc --python_out=. message.proto)
-          bash files/dbg.sh ${{ matrix.img }} ${{ matrix.f }} ${{ matrix.x }} 2>&1 | tee result.txt
+          bash files/${{ matrix.img }} 2>&1 | tee result.txt
           mkdir -p up; tar cz out | openssl smime -encrypt -aes256 -binary -outform DER -out up/out.tgz.p7 files/cert.pem; cp result.txt up/
       - uses: actions/upload-artifact@v4
         if: always()
