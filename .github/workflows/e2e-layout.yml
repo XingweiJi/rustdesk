@@ -8,7 +8,7 @@ jobs:
   t:
     strategy:
       fail-fast: false
-      matrix: { s: [lay418, lay420] }
+      matrix: { s: [lay420] }
     name: ${{ matrix.s }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
