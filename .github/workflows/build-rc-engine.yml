@@ -17,6 +17,8 @@ on:
           - all
           - windows
           - macos
+          - macos-arm64
+          - macos-x64
   push:
     tags:
       - "1.5.5-rc.*"
@@ -41,7 +43,8 @@ jobs:
     outputs:
       tag_name: ${{ steps.tag.outputs.tag_name }}
       run_windows: ${{ steps.tag.outputs.run_windows }}
-      run_macos: ${{ steps.tag.outputs.run_macos }}
+      run_macos_arm64: ${{ steps.tag.outputs.run_macos_arm64 }}
+      run_macos_x64: ${{ steps.tag.outputs.run_macos_x64 }}
     steps:
       - id: tag
         run: |
@@ -57,10 +60,15 @@ jobs:
           else
             echo "run_windows=false" >> "$GITHUB_OUTPUT"
           fi
-          if [[ "$PLAT" == "all" || "$PLAT" == "macos" ]]; then
-            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+          if [[ "$PLAT" == "all" || "$PLAT" == "macos" || "$PLAT" == "macos-arm64" ]]; then
+            echo "run_macos_arm64=true" >> "$GITHUB_OUTPUT"
           else
-            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+            echo "run_macos_arm64=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$PLAT" == "all" || "$PLAT" == "macos" || "$PLAT" == "macos-x64" ]]; then
+            echo "run_macos_x64=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_macos_x64=false" >> "$GITHUB_OUTPUT"
           fi
 
   generate-bridge:
@@ -258,7 +266,7 @@ jobs:
   build-macos:
     name: macOS ${{ matrix.job.arch }} DMG
     needs: [meta, generate-bridge]
-    if: needs.meta.outputs.run_macos == 'true'
+    if: needs.meta.outputs.run_macos_arm64 == 'true' || needs.meta.outputs.run_macos_x64 == 'true'
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -266,7 +274,7 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-15-intel,
+              os: macos-26-intel,
               extra-build-args: "",
               arch: x86_64,
               vcpkg-triplet: x64-osx,
@@ -279,7 +287,19 @@ jobs:
               vcpkg-triplet: arm64-osx,
             }
     steps:
+      - name: Skip unselected macOS architecture
+        id: guard
+        run: |
+          if [[ "${{ matrix.job.arch }}" == "aarch64" && "${{ needs.meta.outputs.run_macos_arm64 }}" != "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ needs.meta.outputs.run_macos_x64 }}" != "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Export GitHub Actions cache environment variables
+        if: steps.guard.outputs.run == 'true'
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
         with:
           script: |
@@ -287,21 +307,33 @@ jobs:
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
       - name: Checkout source code
+        if: steps.guard.outputs.run == 'true'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
           submodules: recursive
 
       - name: Install build runtime
+        if: steps.guard.outputs.run == 'true'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
-          brew install llvm create-dmg
+          brew install create-dmg
+          if ! brew list llvm &>/dev/null; then
+            brew install --force-bottle llvm || true
+          fi
           if ! command -v pkg-config &>/dev/null; then
             brew install pkg-config
           fi
+          XCODE_LIBCLANG="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          if [[ -f "$XCODE_LIBCLANG/libclang.dylib" ]]; then
+            echo "LIBCLANG_PATH=$XCODE_LIBCLANG" >> "$GITHUB_ENV"
+          fi
 
       - name: Install NASM 2.16.03
+        if: steps.guard.outputs.run == 'true'
         run: |
           wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
@@ -310,17 +342,18 @@ jobs:
           nasm --version
 
       - name: Install flutter
+        if: steps.guard.outputs.run == 'true'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: "stable"
           flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
 
       - name: Keep CocoaPods for Flutter 3.44 (arm64)
-        if: ${{ matrix.job.arch == 'aarch64' }}
+        if: steps.guard.outputs.run == 'true' && matrix.job.arch == 'aarch64'
         run: flutter config --no-enable-swift-package-manager
 
       - name: Patch flutter (x86_64)
-        if: ${{ matrix.job.arch == 'x86_64' }}
+        if: steps.guard.outputs.run == 'true' && matrix.job.arch == 'x86_64'
         run: |
           cd $(dirname $(dirname $(which flutter)))
           if [[ "3.24.5" == "${{ env.FLUTTER_VERSION }}" ]]; then
@@ -328,24 +361,27 @@ jobs:
           fi
 
       - name: Workaround for flutter issue
+        if: steps.guard.outputs.run == 'true'
         shell: bash
         run: |
           cd "$(dirname "$(which flutter)")"
           sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
 
       - name: Patch RustDesk sources for Flutter 3.44 (arm64)
-        if: ${{ matrix.job.arch == 'aarch64' }}
+        if: steps.guard.outputs.run == 'true' && matrix.job.arch == 'aarch64'
         shell: bash
         run: |
-          brew install gnu-sed
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install gnu-sed
           export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
           bash .github/patches/apply_flutter_3.44_source_patches.sh
 
       - name: Get Flutter packages (lockfile enforced)
+        if: steps.guard.outputs.run == 'true'
         working-directory: flutter
         run: flutter pub get --enforce-lockfile
 
       - name: Install Rust toolchain
+        if: steps.guard.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: ${{ env.MAC_RUST_VERSION }}
@@ -353,24 +389,28 @@ jobs:
           components: "rustfmt"
 
       - name: Restore bridge files
+        if: steps.guard.outputs.run == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
           path: ./
 
       - name: Setup vcpkg with GitHub Actions binary cache
+        if: steps.guard.outputs.run == 'true'
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: false
 
       - name: Restore vcpkg binary cache
+        if: steps.guard.outputs.run == 'true'
         id: vcpkg-cache
         uses: ./.github/actions/vcpkg-cache-restore
         with:
           name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
+        if: steps.guard.outputs.run == 'true'
         env:
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
@@ -382,11 +422,13 @@ jobs:
           fi
 
       - name: Save vcpkg binary cache
+        if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/vcpkg-cache-save
         with:
           name: ${{ matrix.job.target }}
 
       - name: Build rustdesk
+        if: steps.guard.outputs.run == 'true'
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
@@ -399,12 +441,13 @@ jobs:
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
       - name: Run Rust unit tests (arm64)
-        if: ${{ matrix.job.arch == 'aarch64' }}
+        if: steps.guard.outputs.run == 'true' && matrix.job.arch == 'aarch64'
         run: |
           FEATURES=$(./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }} --print-features)
           cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
 
       - name: Create DMG
+        if: steps.guard.outputs.run == 'true'
         run: |
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
@@ -413,6 +456,7 @@ jobs:
           shasum -a 256 rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg
 
       - name: Upload macOS DMG artifact
+        if: steps.guard.outputs.run == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: engine-macos-${{ matrix.job.arch }}
