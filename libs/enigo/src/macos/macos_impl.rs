@@ -142,13 +142,89 @@ impl Enigo {
         self.flags |= flag;
     }
 
+    fn is_modifier_keycode(code: u16) -> bool {
+        matches!(
+            code,
+            kVK_Command
+                | kVK_RIGHT_COMMAND
+                | kVK_Shift
+                | kVK_RightShift
+                | kVK_Option
+                | kVK_RightOption
+                | kVK_Control
+                | kVK_RightControl
+        )
+    }
+
+    fn modifier_flag_for_keycode(code: u16) -> CGEventFlags {
+        match code {
+            kVK_Command | kVK_RIGHT_COMMAND => CGEventFlags::CGEventFlagCommand,
+            kVK_Shift | kVK_RightShift => CGEventFlags::CGEventFlagShift,
+            kVK_Option | kVK_RightOption => CGEventFlags::CGEventFlagAlternate,
+            kVK_Control | kVK_RightControl => CGEventFlags::CGEventFlagControl,
+            _ => CGEventFlags::CGEventFlagNull,
+        }
+    }
+
+    fn release_modifier_keycode(&self, src: &CGEventSource, code: u16) {
+        let mod_flag = Self::modifier_flag_for_keycode(code);
+        if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, false) {
+            let flags = event.get_flags();
+            if mod_flag != CGEventFlags::CGEventFlagNull && flags.contains(mod_flag) {
+                // Sub preserves macOS system bits (e.g. 0x20000100) on bitflags 1.x;
+                // overwriting with CGEventFlagNull (0x0) can leave HIDSystemState latched.
+                event.set_flags(flags - mod_flag);
+            }
+            event.set_integer_value_field(
+                EventField::EVENT_SOURCE_USER_DATA,
+                ENIGO_INPUT_EXTRA_VALUE,
+            );
+            event.post(CGEventTapLocation::Session);
+            event.post(CGEventTapLocation::HID);
+        } else {
+            hbb_common::throttled_log!(
+                KEYBOARD_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to inject macOS Enigo modifier key-up: could not create keyboard event"
+            );
+            return;
+        }
+
+        // If macOS HIDSystemState still reports this modifier latched down (common when a
+        // Session-tap key-down lost its matching key-up), emit a clean HID-source down->up
+        // transition with native OS flags to clear the latch immediately.
+        if unsafe { CGEventSourceKeyState(1, code) } {
+            if let Ok(hid_src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) {
+                if let Ok(down_ev) = CGEvent::new_keyboard_event(hid_src.clone(), code, true) {
+                    down_ev.set_integer_value_field(
+                        EventField::EVENT_SOURCE_USER_DATA,
+                        ENIGO_INPUT_EXTRA_VALUE,
+                    );
+                    down_ev.post(CGEventTapLocation::HID);
+                }
+                if let Ok(up_ev) = CGEvent::new_keyboard_event(hid_src, code, false) {
+                    let flags = up_ev.get_flags();
+                    if mod_flag != CGEventFlags::CGEventFlagNull && flags.contains(mod_flag) {
+                        up_ev.set_flags(flags - mod_flag);
+                    }
+                    up_ev.set_integer_value_field(
+                        EventField::EVENT_SOURCE_USER_DATA,
+                        ENIGO_INPUT_EXTRA_VALUE,
+                    );
+                    up_ev.post(CGEventTapLocation::HID);
+                }
+            }
+        }
+    }
+
     // Just check F11 for minimal changes.
     // Since enigo (legacy mode) is deprecated, it is currently in maintenance only.
     fn post(&self, event: CGEvent, keycode: Option<u16>) {
-        if keycode == Some(kVK_F11) {
+        if keycode == Some(kVK_F11) || keycode.map_or(false, Self::is_modifier_keycode) {
             // Some key events require the flags to work.
             // We can't simply set the flag to `CGEventFlags::CGEventFlagNull`.
-            // eg. `F11` requires flags `CGEventFlags::CGEventFlagSecondaryFn | 0x20000000` to work.
+            // eg. `F11` requires flags `CGEventFlags::CGEventFlagSecondaryFn | 0x20000000` to work,
+            // and modifier FlagsChanged events require native OS base flags (0x20000100).
             self.post_event(event, false);
         } else {
             // macOS system may use the previous event flag to generate the next event.
@@ -507,8 +583,13 @@ impl KeyboardControllable for Enigo {
                 error,
                 "Cannot map macOS Enigo key-up to a keycode"
             );
+            return;
         }
         if let Some(src) = self.event_source.as_ref() {
+            if Self::is_modifier_keycode(code) {
+                self.release_modifier_keycode(src, code);
+                return;
+            }
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, false) {
                 self.post(event, Some(code));
             } else {

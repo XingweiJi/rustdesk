@@ -1229,6 +1229,14 @@ impl Connection<'_> {
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
+                        ipc::Data::Disconnected => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            manual_disconnect = true;
+                            conn.send_close_reason_replaced().await;
+                            conn.on_close("replaced by new session", false).await;
+                            break;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -5601,6 +5609,28 @@ impl Connection<'_> {
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
     }
 
+    async fn send_close_reason_replaced(&mut self) {
+        let mut misc = Misc::new();
+        // Includes "manually" so check_if_retry() suppresses client auto-retry loops.
+        misc.set_close_reason("Closed manually: replaced by a new remote session".to_string());
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        match self.stream.send(&msg_out).await {
+            Ok(()) => self.sent_final_message = true,
+            Err(err) => log::debug!("Failed to send CloseReason: {err}"),
+        }
+        let key = self.session_key();
+        let conn_id = self.inner.id();
+        let another_remote = AUTHED_CONNS.lock().unwrap().iter().any(|c| {
+            c.conn_id != conn_id
+                && c.session_key == key
+                && c.conn_type == AuthConnType::Remote
+        });
+        if !another_remote {
+            SESSIONS.lock().unwrap().remove(&key);
+        }
+    }
+
     async fn handle_read_job_init_result(
         &mut self,
         id: i32,
@@ -7175,6 +7205,22 @@ mod raii {
                 .any(|c| Self::is_newer_session_remote(c, id, key))
         }
 
+        pub(super) fn collect_evicted_remote_senders(
+            conns: &[AuthedConn],
+            new_conn_id: i32,
+            new_conn_type: AuthConnType,
+            allow_multiple: bool,
+        ) -> Vec<(i32, mpsc::UnboundedSender<Data>)> {
+            if new_conn_type != AuthConnType::Remote || allow_multiple {
+                return Vec::new();
+            }
+            conns
+                .iter()
+                .filter(|c| c.conn_type == AuthConnType::Remote && c.conn_id != new_conn_id)
+                .map(|c| (c.conn_id, c.sender.clone()))
+                .collect()
+        }
+
         pub fn new(
             conn_id: i32,
             conn_type: AuthConnType,
@@ -7185,13 +7231,36 @@ mod raii {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
-            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
-                conn_id,
-                conn_type,
-                session_key,
-                sender,
-                printer,
-            });
+            let allow_multiple = config::Config::get_option("allow-multiple-connections") == "Y";
+            let evicted_senders: Vec<(i32, mpsc::UnboundedSender<Data>)> = {
+                let mut conns = AUTHED_CONNS.lock().unwrap();
+                let evicted = Self::collect_evicted_remote_senders(
+                    &conns,
+                    conn_id,
+                    conn_type,
+                    allow_multiple,
+                );
+                conns.push(AuthedConn {
+                    conn_id,
+                    conn_type,
+                    session_key,
+                    sender,
+                    printer,
+                });
+                evicted
+            };
+            for (old_id, old_sender) in &evicted_senders {
+                log::info!(
+                    "Single-session policy: evicting previous remote connection #{} for new #{}",
+                    old_id,
+                    conn_id
+                );
+                allow_err!(old_sender.send(Data::Disconnected));
+            }
+            #[cfg(all(not(test), not(any(target_os = "android", target_os = "ios"))))]
+            if conn_type == AuthConnType::Remote {
+                input_service::release_modifiers_on_handoff();
+            }
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -7329,6 +7398,10 @@ mod raii {
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
+            #[cfg(all(not(test), not(any(target_os = "android", target_os = "ios"))))]
+            if self.1 == AuthConnType::Remote {
+                input_service::release_modifiers_on_handoff();
+            }
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
             let remote_count = AUTHED_CONNS
                 .lock()
@@ -8260,5 +8333,76 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    #[test]
+    fn single_session_evicts_only_previous_remote_desktop_connections() {
+        let key = |session_id, peer: &str| SessionKey {
+            peer_id: peer.to_owned(),
+            name: "".to_owned(),
+            session_id,
+        };
+        let (tx_old_remote, _rx_old_remote) = mpsc::unbounded_channel();
+        let (tx_ft, _rx_ft) = mpsc::unbounded_channel();
+        let (tx_term, _rx_term) = mpsc::unbounded_channel();
+        let conns = vec![
+            AuthedConn {
+                conn_id: 10,
+                conn_type: AuthConnType::Remote,
+                session_key: key(1, "ios-peer"),
+                sender: tx_old_remote,
+                printer: false,
+            },
+            AuthedConn {
+                conn_id: 11,
+                conn_type: AuthConnType::FileTransfer,
+                session_key: key(1, "ios-peer"),
+                sender: tx_ft,
+                printer: false,
+            },
+            AuthedConn {
+                conn_id: 12,
+                conn_type: AuthConnType::Terminal,
+                session_key: key(2, "mac-peer"),
+                sender: tx_term,
+                printer: false,
+            },
+        ];
+
+        // A new Remote session evicts only the older Remote session (#10), preserving FileTransfer & Terminal.
+        let evicted = super::raii::AuthedConnID::collect_evicted_remote_senders(
+            &conns,
+            20,
+            AuthConnType::Remote,
+            false,
+        );
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].0, 10);
+
+        // A new FileTransfer session must NOT evict an active Remote desktop session.
+        let evicted_ft = super::raii::AuthedConnID::collect_evicted_remote_senders(
+            &conns,
+            21,
+            AuthConnType::FileTransfer,
+            false,
+        );
+        assert!(evicted_ft.is_empty());
+
+        // Opting into allow-multiple-connections disables eviction.
+        let evicted_multi = super::raii::AuthedConnID::collect_evicted_remote_senders(
+            &conns,
+            22,
+            AuthConnType::Remote,
+            true,
+        );
+        assert!(evicted_multi.is_empty());
+
+        // Replacement close reason must suppress client auto-retry loops.
+        assert!(!crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            "Closed manually: replaced by a new remote session",
+            true
+        ));
     }
 }

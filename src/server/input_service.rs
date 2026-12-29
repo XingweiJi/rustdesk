@@ -981,8 +981,25 @@ fn record_key_to_key(record_key: u64) -> Option<Key> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn enigo_modifier_to_macos_keycode(key: &Key) -> Option<KeyCode> {
+    match key {
+        Key::Meta => Some(0x37 as KeyCode),         // kVK_Command
+        Key::RWin => Some(0x36 as KeyCode),         // kVK_RIGHT_COMMAND
+        Key::Shift => Some(0x38 as KeyCode),        // kVK_Shift
+        Key::RightShift => Some(0x3C as KeyCode),   // kVK_RightShift
+        Key::Alt => Some(0x3A as KeyCode),          // kVK_Option
+        Key::RightAlt => Some(0x3D as KeyCode),     // kVK_RightOption
+        Key::Control => Some(0x3B as KeyCode),      // kVK_Control
+        Key::RightControl => Some(0x3E as KeyCode), // kVK_RightControl
+        _ => None,
+    }
+}
+
 pub fn release_device_modifiers() {
     let mut en = ENIGO.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    en.reset_flag();
     for modifier in [
         Key::Shift,
         Key::Control,
@@ -994,8 +1011,26 @@ pub fn release_device_modifiers() {
         Key::RWin,
     ] {
         if get_modifier_state(modifier, &mut en) {
+            #[cfg(target_os = "macos")]
+            if let Some(code) = enigo_modifier_to_macos_keycode(&modifier) {
+                let rawkey = RawKey::MacVirtualKeycode(code);
+                record_pressed_key(KeysDown::RdevKey(rawkey), false);
+                simulate_(&EventType::KeyRelease(RdevKey::RawKey(rawkey)));
+            }
             en.key_up(modifier);
         }
+    }
+}
+
+pub fn release_modifiers_on_handoff() {
+    fix_key_down_timeout(true);
+    #[cfg(target_os = "macos")]
+    {
+        QUEUE.exec_async(release_device_modifiers);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        release_device_modifiers();
     }
 }
 
@@ -1048,6 +1083,12 @@ fn fix_modifier(
         if key0 == ControlKey::Control && get_modifier_state(Key::Alt, en) {
             // AltGr case
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(code) = enigo_modifier_to_macos_keycode(&key1) {
+            let rawkey = RawKey::MacVirtualKeycode(code);
+            record_pressed_key(KeysDown::RdevKey(rawkey), false);
+            simulate_(&EventType::KeyRelease(RdevKey::RawKey(rawkey)));
         }
         en.key_up(key1);
         log::debug!("Fixed {:?}", key1);
@@ -1297,9 +1338,9 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     #[cfg(not(target_os = "macos"))]
     let mut to_release = Vec::new();
     if evt_type == MOUSE_TYPE_DOWN {
-        fix_modifiers(&evt.modifiers[..], &mut en, 0);
         #[cfg(target_os = "macos")]
         en.reset_flag();
+        fix_modifiers(&evt.modifiers[..], &mut en, 0);
         for ref ck in evt.modifiers.iter() {
             if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
                 #[cfg(target_os = "macos")]
