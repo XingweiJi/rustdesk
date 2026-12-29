@@ -110,5 +110,5 @@ X
 # archive YYYY/MM/DD : puts the guest on the Arch packages of that day
 archive() {
   vm "echo 'Server = https://archive.archlinux.org/repos/$1/\$repo/os/\$arch' > /etc/pacman.d/mirrorlist; sed -i 's/^SigLevel.*/SigLevel = Never/; s/^#ParallelDownloads.*/ParallelDownloads = 8/' /etc/pacman.conf; grep -q ^DisableDownloadTimeout /etc/pacman.conf || sed -i 's/^\[options\]/[options]\nDisableDownloadTimeout/' /etc/pacman.conf; systemctl disable --now reflector.timer reflector 2>/dev/null; cat /etc/pacman.d/mirrorlist
-   for i in 1 2 3; do pacman -Syyuu --noconfirm > /tmp/arch.log 2>&1 && break; tail -3 /tmp/arch.log; done; tail -2 /tmp/arch.log; pacman -Q linux glibc"
+   for i in 1 2 3; do pacman -Syyuu --noconfirm --overwrite '*' > /tmp/arch.log 2>&1 && break; tail -3 /tmp/arch.log; done; tail -2 /tmp/arch.log; pacman -Q linux glibc"
 }
