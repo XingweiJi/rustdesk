@@ -85,6 +85,13 @@ def click(c, i, fx, fy, tag):
         where = 'cursor in picture at %+d,%+d' % (xs[near].min() - round(px), ys[near].min() - round(py)) if near.sum() > 8 else 'no cursor there, changes: %d px %s' % (len(xs), (xs.min(), ys.min(), xs.max(), ys.max()) if len(xs) else '')
     now = time.time(); mouse(c, 9, X, Y, 0.12); mouse(c, 10, X, Y, 0.35)
     print('SENT %.2f %s display %d frac %.2f %.2f xy %d %d | %s' % (now, tag, i, fx, fy, X, Y, where), flush=True)
+def show(c, ids):
+    for i in ids: c.pic.pop(i, None)
+    if len(ids) == 1 and len(c.disp) > 1: c.send(pb.Message(misc=pb.Misc(switch_display=pb.SwitchDisplay(display=ids[0]))))
+    if len(c.disp) > 1: c.send(pb.Message(misc=pb.Misc(capture_displays=pb.CaptureDisplays(set=ids))))
+    for i in ids: c.send(pb.Message(misc=pb.Misc(refresh_video_display=i)))
+    end = time.time() + 12; c.pump(2)
+    while time.time() < end and any(i not in c.pic for i in ids): c.pump(0.5)
 name = sys.argv[1]; c = None
 for step in [x.strip() for x in sys.argv[2].split(';') if x.strip()]:
     op, *a = step.split()
@@ -95,15 +102,20 @@ for step in [x.strip() for x in sys.argv[2].split(';') if x.strip()]:
             c.pump(4)
         elif op == 'each':
             for i in range(len(c.disp)):
-                if len(c.disp) > 1: c.pic.pop(i, None); c.send(pb.Message(misc=pb.Misc(switch_display=pb.SwitchDisplay(display=i)))); c.send(pb.Message(misc=pb.Misc(capture_displays=pb.CaptureDisplays(set=[i])))); c.pump(3)
+                show(c, [i])
                 mouse(c, 0, c.disp[i][0] + 400, c.disp[i][1] + 300, 1.5); p = c.pic.get(i); print('SHOW display %d %s picture %s shows %s' % (i, c.disp[i], (p.width, p.height) if p else None, shows(p)), flush=True)
                 if p: p.to_image().save('out/%s-d%d.png' % (name, i))
                 for f in PTS: click(c, i, *f, 'alone')
         elif op == 'both':
-            c.send(pb.Message(misc=pb.Misc(capture_displays=pb.CaptureDisplays(set=list(range(len(c.disp))))))); c.pump(3); n = dict(c.n); mouse(c, 0, c.disp[0][0] + 300, c.disp[0][1] + 300, 1); mouse(c, 0, c.disp[1][0] + 300, c.disp[1][1] + 300, 1)
+            n = dict(c.n); show(c, list(range(len(c.disp)))); mouse(c, 0, c.disp[0][0] + 300, c.disp[0][1] + 300, 1); mouse(c, 0, c.disp[1][0] + 300, c.disp[1][1] + 300, 1)
             for i in range(len(c.disp)): print('SHOW both display %d picture %s shows %s frames +%d' % (i, (c.pic[i].width, c.pic[i].height) if i in c.pic else None, shows(c.pic.get(i)), c.n.get(i, 0) - n.get(i, 0)), flush=True)
             for f in PTS:
                 for i in range(len(c.disp)): click(c, i, *f, 'both')
+        elif op == 'listen':
+            c.cur = []; end = time.time() + float(a[0]); print('LISTEN %.2f' % time.time(), flush=True); last = None
+            while time.time() < end:
+                c.pump(0.1)
+                if c.cur and c.cur[-1] != last: last = c.cur[-1]; print('CUR %.2f %d %d' % (time.time(), *last), flush=True)
         elif op == 'close':
             log('cursor_position messages', len(c.cur), c.cur[-3:]); c.send(pb.Message(misc=pb.Misc(close_reason=''))); c.sock.close()
     except (EOFError, OSError) as e: log(step, 'connection ended:', e); sys.exit(1)
