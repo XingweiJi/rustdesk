@@ -94,7 +94,8 @@ def login(c, args):
     log('LOGIN no answer'); return False
 def key(c, **kw): c.send(pb.Message(key_event=pb.KeyEvent(**kw))); c.pump(0.06)
 name = sys.argv[1]; c = None
-for step in [x.strip() for x in sys.argv[2].split(';') if x.strip()]:
+import re
+for step in [x.strip() for x in re.split(r';\s+', sys.argv[2]) if x.strip()]:
     op, _, rest = step.partition(' '); a = rest.split()
     try:
         if op == 'login':
