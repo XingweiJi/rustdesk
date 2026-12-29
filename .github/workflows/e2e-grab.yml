@@ -2,13 +2,13 @@ name: e2e-desktops
 # throwaway: the nightly (master c3ba6f9b8) in KVM guests with real display managers
 on:
   push:
-    branches: ['e2e/linux-grab']
+    branches: ['e2e/linux-trinity']
 permissions: { contents: read, actions: read }
 jobs:
   t:
     strategy:
       fail-fast: false
-      matrix: { s: [grab, trinity] }
+      matrix: { s: [trinity] }
     name: ${{ matrix.s }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
