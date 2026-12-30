@@ -4,7 +4,19 @@ use std::{
     sync::RwLock,
 };
 
-use crate::flutter_ffi::SessionID;
+use crate::flutter_ffi::{EventToUI, SessionID};
+
+impl flutter_rust_bridge::IntoDart for EventToUI {
+    fn into_dart(self) -> flutter_rust_bridge::support::DartAbi {
+        ().into_dart()
+    }
+}
+
+impl flutter_rust_bridge::IntoIntoDart<EventToUI> for EventToUI {
+    fn into_into_dart(self) -> Self {
+        self
+    }
+}
 
 pub const RC_ENGINE_ABI_VERSION: u32 = 1;
 

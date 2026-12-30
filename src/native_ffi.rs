@@ -548,6 +548,7 @@ pub extern "C" fn rc_session_read_dir_to_remove_recursive(
             act_id as i32,
             cstr_to_string(path),
             is_remote,
+            false,
         );
     }
 }

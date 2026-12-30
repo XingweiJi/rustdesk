@@ -1158,6 +1158,18 @@ static std::mutex g_rcVDispMutex;
 static std::vector<RCNativeVDispEntry> g_rcVDisps;
 static CGDirectDisplayID g_rcDisconnectedBuiltIn = kCGNullDirectDisplay;
 
+static void RCNativeReleaseDisplays(std::vector<RCNativeVDispEntry> &list) {
+#if !__has_feature(objc_arc)
+    for (auto &entry : list) {
+        if (entry.displayObj) {
+            [entry.displayObj release];
+            entry.displayObj = nil;
+        }
+    }
+#endif
+    list.clear();
+}
+
 static void RCNativeWakeDisplay(void) {
     static IOPMAssertionID sWakeAssertionID = kIOPMNullAssertionID;
     IOPMAssertionDeclareUserActivity(
@@ -1237,7 +1249,7 @@ extern "C" bool MacVirtualDisplayTeardown() {
     }
     RCNativeRunOnMainSync(^{
         @autoreleasepool {
-            g_rcVDisps.clear();
+            RCNativeReleaseDisplays(g_rcVDisps);
         }
     });
     return true;
@@ -1290,7 +1302,7 @@ extern "C" bool MacVirtualDisplayApply(
     __block bool ok = false;
     RCNativeRunOnMainSync(^{
         @autoreleasepool {
-            g_rcVDisps.clear();
+            RCNativeReleaseDisplays(g_rcVDisps);
             Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
             Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
             Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
@@ -1326,8 +1338,14 @@ extern "C" bool MacVirtualDisplayApply(
                 desc.queue = dispatch_get_main_queue();
 
                 id<RCNativeCGVirtualDisplayProto> display = [[displayCls alloc] initWithDescriptor:desc];
+#if !__has_feature(objc_arc)
+                [desc release];
+#endif
                 if (!display || display.displayID == kCGNullDirectDisplay) {
-                    created.clear();
+#if !__has_feature(objc_arc)
+                    [display release];
+#endif
+                    RCNativeReleaseDisplays(created);
                     return;
                 }
 
@@ -1336,12 +1354,20 @@ extern "C" bool MacVirtualDisplayApply(
                     [[modeCls alloc] initWithWidth:reqW height:reqH refreshRate:hz];
                 if (primaryMode) {
                     [modes addObject:primaryMode];
+#if !__has_feature(objc_arc)
+                    [primaryMode release];
+#endif
                 }
                 for (size_t k = 0; k < sizeof(kCatalog) / sizeof(kCatalog[0]); k++) {
                     if (kCatalog[k][0] == reqW && kCatalog[k][1] == reqH) continue;
                     id<RCNativeCGVirtualDisplayModeProto> m =
                         [[modeCls alloc] initWithWidth:kCatalog[k][0] height:kCatalog[k][1] refreshRate:hz];
-                    if (m) [modes addObject:m];
+                    if (m) {
+                        [modes addObject:m];
+#if !__has_feature(objc_arc)
+                        [m release];
+#endif
+                    }
                 }
 
                 id<RCNativeCGVirtualDisplaySettingsProto> settings = [[settingsCls alloc] init];
@@ -1352,14 +1378,26 @@ extern "C" bool MacVirtualDisplayApply(
                     NSMutableArray *fallbackModes = [NSMutableArray array];
                     id<RCNativeCGVirtualDisplayModeProto> m0 =
                         [[modeCls alloc] initWithWidth:reqW height:reqH refreshRate:60.0];
-                    if (m0) [fallbackModes addObject:m0];
+                    if (m0) {
+                        [fallbackModes addObject:m0];
+#if !__has_feature(objc_arc)
+                        [m0 release];
+#endif
+                    }
                     settings.modes = fallbackModes;
                     if (![display applySettings:settings]) {
-                        created.clear();
+#if !__has_feature(objc_arc)
+                        [settings release];
+                        [display release];
+#endif
+                        RCNativeReleaseDisplays(created);
                         return;
                     }
                     hz = 60.0;
                 }
+#if !__has_feature(objc_arc)
+                [settings release];
+#endif
 
                 created.push_back(RCNativeVDispEntry{display, display.displayID, reqW, reqH, hz});
             }
