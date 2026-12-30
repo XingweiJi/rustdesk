@@ -22,6 +22,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
+import 'package:flutter_hbb/models/span_display_layout.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
@@ -117,6 +118,7 @@ class FfiModel with ChangeNotifier {
   bool? _secure;
   bool? _direct;
   bool _touchMode = false;
+  bool spanAllDisplaysEnabled = false;
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
@@ -182,6 +184,77 @@ class FfiModel with ChangeNotifier {
 
   Rect? globalDisplaysRect() => _getDisplaysRect(_pi.displays, true);
   Rect? displaysRect() => _getDisplaysRect(_pi.getCurDisplays(), false);
+
+  SpanDisplayLayout? buildSpanDisplayLayout({double? devicePixelRatio}) {
+    if (!isWindows || !spanAllDisplaysEnabled) {
+      return null;
+    }
+    if (!stateGlobal.isSpanFullscreenActive) {
+      return null;
+    }
+    if (_pi.currentDisplay != kAllDisplayValue || _pi.displays.length < 2) {
+      return null;
+    }
+    final localMonitors = stateGlobal.spanLocalMonitors;
+    if (localMonitors.length < 2) {
+      return null;
+    }
+    final dpr = (devicePixelRatio != null && devicePixelRatio > 0)
+        ? devicePixelRatio
+        : (ui.window.devicePixelRatio > 0
+            ? ui.window.devicePixelRatio
+            : (parent.target?.canvasModel.devicePixelRatio ?? 1.0));
+    final remoteInputs = <SpanRemoteDisplayInput>[];
+    for (var i = 0; i < _pi.displays.length; i++) {
+      final d = _pi.displays[i];
+      remoteInputs.add(SpanRemoteDisplayInput(
+        displayIndex: i,
+        x: d.x,
+        y: d.y,
+        width: d.width,
+        height: d.height,
+        scale: d.scale,
+      ));
+    }
+    return SpanDisplayLayout.build(
+      localMonitors: localMonitors,
+      remoteDisplays: remoteInputs,
+      primaryRemoteDisplay: _pi.primaryDisplay,
+      devicePixelRatio: dpr,
+      windowPhysicalFrame: stateGlobal.spanWindowPhysicalFrame.value,
+      isPeerLinux: isPeerLinux,
+    );
+  }
+
+  Future<void> refreshSpanFullscreenLayout() async {
+    if (!isWindows || !spanAllDisplaysEnabled) {
+      return;
+    }
+    final localMonitors =
+        LocalMonitorInfo.parseFromJson(bind.mainGetDisplays());
+    if (_pi.currentDisplay == kAllDisplayValue && _pi.displays.length >= 2) {
+      final spanRect = SpanDisplayLayout.computeSpanPhysicalRect(
+        localMonitors: localMonitors,
+        remoteDisplayCount: _pi.displays.length,
+      );
+      final primaryRect =
+          localMonitors.isNotEmpty ? localMonitors.first.physicalRect : null;
+      await stateGlobal.setSpanFullscreenConfig(
+        spanRect: spanRect,
+        localMonitors: localMonitors,
+        singleMonitorFallbackRect: spanRect == null ? primaryRect : null,
+      );
+    } else {
+      final primaryRect =
+          localMonitors.isNotEmpty ? localMonitors.first.physicalRect : null;
+      await stateGlobal.setSpanFullscreenConfig(
+        spanRect: null,
+        localMonitors: localMonitors,
+        singleMonitorFallbackRect: primaryRect,
+      );
+    }
+    notifyListeners();
+  }
   Rect? _getDisplaysRect(List<Display> displays, bool useDisplayScale) {
     if (displays.isEmpty) {
       return null;
@@ -1545,7 +1618,74 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  Future<bool> trySpanAllDisplaysInOneWindow(String peerId) async {
+    if (!isWindows) {
+      spanAllDisplaysEnabled = false;
+      return false;
+    }
+    final spanOpt = await bind.sessionGetFlutterOption(
+        sessionId: sessionId, k: kKeySpanAllDisplaysInOneWindow);
+    spanAllDisplaysEnabled = spanOpt == 'Y';
+    if (!spanAllDisplaysEnabled) {
+      await stateGlobal.setSpanFullscreenConfig(
+        spanRect: null,
+        localMonitors: const [],
+      );
+      return false;
+    }
+    final autoFullOpt = await bind.sessionGetFlutterOption(
+        sessionId: sessionId, k: kKeySpanAutoFullscreen);
+    final wantAutoFullscreen = autoFullOpt != 'N';
+
+    if (!_pi.isSupportMultiDisplay || _pi.displays.length <= 1) {
+      await stateGlobal.setSpanFullscreenConfig(
+        spanRect: null,
+        localMonitors: const [],
+      );
+      if (wantAutoFullscreen && stateGlobal.fullscreen.isFalse) {
+        stateGlobal.setFullscreen(true);
+      }
+      return true;
+    }
+
+    final localMonitors =
+        LocalMonitorInfo.parseFromJson(bind.mainGetDisplays());
+    final spanRect = SpanDisplayLayout.computeSpanPhysicalRect(
+      localMonitors: localMonitors,
+      remoteDisplayCount: _pi.displays.length,
+    );
+    if (spanRect == null) {
+      await stateGlobal.setSpanFullscreenConfig(
+        spanRect: null,
+        localMonitors: const [],
+      );
+      if (wantAutoFullscreen && stateGlobal.fullscreen.isFalse) {
+        stateGlobal.setFullscreen(true);
+      }
+      return true;
+    }
+
+    final ffi = parent.target;
+    if (ffi == null) {
+      return false;
+    }
+    openMonitorInTheSameTab(kAllDisplayValue, ffi, _pi,
+        updateCursorPos: false, recordSelection: false, syncSpan: false);
+    await stateGlobal.setSpanFullscreenConfig(
+      spanRect: spanRect,
+      localMonitors: localMonitors,
+    );
+    if (stateGlobal.fullscreen.isFalse) {
+      stateGlobal.setFullscreen(true);
+    }
+    notifyListeners();
+    return true;
+  }
+
   tryUseAllMyDisplaysForTheRemoteSession(String peerId) async {
+    if (await trySpanAllDisplaysInOneWindow(peerId)) {
+      return;
+    }
     if (bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
             sessionId: sessionId) !=
         'Y') {
@@ -1696,7 +1836,10 @@ class FfiModel with ChangeNotifier {
 
       if (_pi.currentDisplay == kAllDisplayValue) {
         updateCurDisplay(sessionId);
-        // to-do: What if the displays are changed?
+        if (spanAllDisplaysEnabled) {
+          parent.target?.textureModel.updateCurrentDisplay(kAllDisplayValue);
+          unawaited(refreshSpanFullscreenLayout());
+        }
       } else {
         if (_pi.currentDisplay >= 0 &&
             _pi.currentDisplay < _pi.displays.length) {

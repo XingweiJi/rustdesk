@@ -1061,6 +1061,197 @@ pub fn try_get_displays_(add_amyuni_headless: bool) -> ResultType<Vec<Display>> 
     Ok(displays)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalDisplayRankInput {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub name: String,
+    pub is_primary: bool,
+}
+
+/// Computes 0-based desired monitor priority ranks (Primary first, then OS CCD path order,
+/// then left-to-right / top-to-bottom spatial fallback, preserving enumeration order on ties).
+pub(crate) fn compute_local_display_ranks(
+    entries: &[LocalDisplayRankInput],
+    ccd_ranks: &HashMap<String, i32>,
+) -> Vec<i32> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&a, &b| {
+        let ea = &entries[a];
+        let eb = &entries[b];
+        eb.is_primary
+            .cmp(&ea.is_primary)
+            .then_with(|| {
+                let ra = ccd_ranks.get(&ea.name.to_uppercase());
+                let rb = ccd_ranks.get(&eb.name.to_uppercase());
+                match (ra, rb) {
+                    (Some(va), Some(vb)) => va.cmp(vb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+            })
+            .then_with(|| ea.x.cmp(&eb.x))
+            .then_with(|| ea.y.cmp(&eb.y))
+            .then_with(|| a.cmp(&b))
+    });
+    let mut ranks = vec![0i32; entries.len()];
+    for (rank, idx) in order.into_iter().enumerate() {
+        ranks[idx] = rank as i32;
+    }
+    ranks
+}
+
+pub(crate) fn serialize_local_displays_json(
+    entries: &[LocalDisplayRankInput],
+    ccd_ranks: &HashMap<String, i32>,
+) -> String {
+    let ranks = compute_local_display_ranks(entries, ccd_ranks);
+    let list: Vec<serde_json::Value> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            serde_json::json!({
+                "x": e.x,
+                "y": e.y,
+                "w": e.w,
+                "h": e.h,
+                "is_primary": e.is_primary,
+                "rank": ranks[i],
+            })
+        })
+        .collect();
+    serde_json::to_string(&list).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn local_displays_json() -> String {
+    let Ok(displays) = try_get_displays() else {
+        return String::new();
+    };
+    let entries: Vec<LocalDisplayRankInput> = displays
+        .iter()
+        .map(|d| LocalDisplayRankInput {
+            x: d.origin().0,
+            y: d.origin().1,
+            w: d.width() as i32,
+            h: d.height() as i32,
+            name: d.name(),
+            is_primary: d.is_primary(),
+        })
+        .collect();
+    #[cfg(windows)]
+    let ccd_ranks = crate::platform::windows::query_ccd_display_ranks();
+    #[cfg(not(windows))]
+    let ccd_ranks = HashMap::new();
+    serialize_local_displays_json(&entries, &ccd_ranks)
+}
+
+#[cfg(test)]
+mod local_display_rank_tests {
+    use super::*;
+
+    #[test]
+    fn primary_always_ranks_first_even_when_display1_is_secondary() {
+        let entries = vec![
+            LocalDisplayRankInput {
+                x: 1920,
+                y: 0,
+                w: 2560,
+                h: 1440,
+                name: r"\\.\DISPLAY1".into(),
+                is_primary: false,
+            },
+            LocalDisplayRankInput {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                name: r"\\.\DISPLAY2".into(),
+                is_primary: true,
+            },
+        ];
+        let ccd = HashMap::from([
+            (r"\\.\DISPLAY1".to_string(), 0),
+            (r"\\.\DISPLAY2".to_string(), 1),
+        ]);
+        let ranks = compute_local_display_ranks(&entries, &ccd);
+        assert_eq!(ranks, vec![1, 0]);
+    }
+
+    #[test]
+    fn ccd_order_ranks_secondary_monitors_over_spatial_order() {
+        let entries = vec![
+            LocalDisplayRankInput {
+                x: -1920,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                name: r"\\.\DISPLAY1".into(),
+                is_primary: false,
+            },
+            LocalDisplayRankInput {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                name: r"\\.\DISPLAY2".into(),
+                is_primary: true,
+            },
+            LocalDisplayRankInput {
+                x: 1920,
+                y: 0,
+                w: 2560,
+                h: 1440,
+                name: r"\\.\DISPLAY3".into(),
+                is_primary: false,
+            },
+        ];
+        let ccd = HashMap::from([
+            (r"\\.\DISPLAY2".to_string(), 0),
+            (r"\\.\DISPLAY3".to_string(), 1),
+            (r"\\.\DISPLAY1".to_string(), 2),
+        ]);
+        let ranks = compute_local_display_ranks(&entries, &ccd);
+        assert_eq!(ranks, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn spatial_fallback_and_json_preserves_legacy_fields() {
+        let entries = vec![
+            LocalDisplayRankInput {
+                x: 1920,
+                y: 0,
+                w: 2560,
+                h: 1440,
+                name: "Right".into(),
+                is_primary: false,
+            },
+            LocalDisplayRankInput {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                name: "Left".into(),
+                is_primary: true,
+            },
+        ];
+        let json_str = serialize_local_displays_json(&entries, &HashMap::new());
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["x"], 1920);
+        assert_eq!(parsed[0]["w"], 2560);
+        assert_eq!(parsed[0]["is_primary"], false);
+        assert_eq!(parsed[0]["rank"], 1);
+        assert_eq!(parsed[1]["x"], 0);
+        assert_eq!(parsed[1]["w"], 1920);
+        assert_eq!(parsed[1]["is_primary"], true);
+        assert_eq!(parsed[1]["rank"], 0);
+    }
+}
+
 #[cfg(test)]
 mod login_msg_tests {
     use super::late_unless_done;

@@ -18,6 +18,7 @@ import '../../models/model.dart';
 import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
+import '../../models/span_display_layout.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
@@ -688,6 +689,7 @@ class _RemotePageState extends State<RemotePage>
     _ffi.cursorModel.disposeImages();
     _rawKeyFocusNode.dispose();
     if (closeSession) {
+      stateGlobal.clearSpanFullscreenConfig();
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     }
     await _ffi.close(closeSession: closeSession);
@@ -712,10 +714,11 @@ class _RemotePageState extends State<RemotePage>
       );
 
   Widget buildBody(BuildContext context) {
-    remoteToolbar(BuildContext context) => RemoteToolbar(
+    remoteToolbar(BuildContext context, {Rect? containerRect}) => RemoteToolbar(
           id: widget.id,
           ffi: _ffi,
           state: widget.toolbarState,
+          containerRect: containerRect,
           onEnterOrLeaveImageSetter: (id, func) {
             _instanceIdOnEnterOrLeaveImage4Toolbar = id;
             _onEnterOrLeaveImage4Toolbar = func;
@@ -785,13 +788,41 @@ class _RemotePageState extends State<RemotePage>
               // Use Overlay to enable rebuild every time on menu button click.
               // Hide toolbar when relative mouse mode is active to prevent
               // cursor from escaping to toolbar area.
-              Obx(() => _ffi.inputModel.relativeMouseMode.value
-                  ? const Offstage()
-                  : _ffi.ffiModel.pi.isSet.isTrue
-                      ? Overlay(initialEntries: [
-                          OverlayEntry(builder: remoteToolbar)
-                        ])
-                      : remoteToolbar(context)),
+              Positioned.fill(
+                child: Obx(() {
+                  if (_ffi.inputModel.relativeMouseMode.value) {
+                    return const Offstage();
+                  }
+                  final isSet = _ffi.ffiModel.pi.isSet.isTrue;
+                  // Touch reactive span observables so toolbar snaps to primary monitor.
+                  stateGlobal.fullscreen.value;
+                  stateGlobal.spanWindowPhysicalFrame.value;
+                  stateGlobal.spanLocalMonitors.length;
+                  CurrentDisplayState.find(widget.id).value;
+                  final dpr = MediaQuery.devicePixelRatioOf(context);
+                  final primaryRect = _ffi.ffiModel
+                      .buildSpanDisplayLayout(devicePixelRatio: dpr)
+                      ?.primarySlotLogicalRect;
+                  final content = isSet
+                      ? Overlay(
+                          key: ValueKey(primaryRect),
+                          initialEntries: [
+                            OverlayEntry(
+                                builder: (ctx) => remoteToolbar(ctx,
+                                    containerRect: primaryRect))
+                          ],
+                        )
+                      : remoteToolbar(context, containerRect: primaryRect);
+                  if (primaryRect != null) {
+                    return Stack(
+                      children: [
+                        Positioned.fromRect(rect: primaryRect, child: content),
+                      ],
+                    );
+                  }
+                  return content;
+                }),
+              ),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
@@ -1005,11 +1036,42 @@ class _RemotePageState extends State<RemotePage>
                 )));
     }
     paints.add(
-      Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+      Positioned.fill(
+        child: Obx(() {
+          stateGlobal.fullscreen.value;
+          stateGlobal.spanWindowPhysicalFrame.value;
+          stateGlobal.spanLocalMonitors.length;
+          CurrentDisplayState.find(widget.id).value;
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final primaryRect = _ffi.ffiModel
+              .buildSpanDisplayLayout(devicePixelRatio: dpr)
+              ?.primarySlotLogicalRect;
+          final qm = _buildRawTouchAndPointerRegion(
+              QualityMonitor(_ffi.qualityMonitorModel), null, null);
+          if (primaryRect != null) {
+            final viewWidth = MediaQuery.sizeOf(context).width;
+            final rightInset = (viewWidth - primaryRect.right + 10)
+                .clamp(10.0, viewWidth > 10 ? viewWidth - 10 : 10.0);
+            return Stack(
+              children: [
+                Positioned(
+                  top: primaryRect.top + 10,
+                  right: rightInset,
+                  child: qm,
+                ),
+              ],
+            );
+          }
+          return Stack(
+            children: [
+              Positioned(
+                top: 10,
+                right: 10,
+                child: qm,
+              ),
+            ],
+          );
+        }),
       ),
     );
     return Stack(
@@ -1108,6 +1170,7 @@ class ImagePaint extends StatefulWidget {
 class _ImagePaintState extends State<ImagePaint> {
   bool _lastRemoteCursorMoved = false;
   final _cursorDisplayScale = 1.0.obs;
+  final _cursorSpanScale = 1.0.obs;
 
   String get id => widget.id;
   RxBool get zoomCursor => widget.zoomCursor;
@@ -1162,49 +1225,69 @@ class _ImagePaintState extends State<ImagePaint> {
               onHover: (evt) {},
               child: child);
         });
-    if (c.imageOverflow.isTrue && c.scrollStyle != ScrollStyle.scrollauto) {
-      final paintWidth = c.getDisplayWidth() * s;
-      final paintHeight = c.getDisplayHeight() * s;
-      final paintSize = Size(paintWidth, paintHeight);
-      final paintWidget =
-          m.useTextureRender || widget.ffi.ffiModel.pi.forceTextureRender
-              ? _BuildPaintTextureRender(
-                  c, s, Offset.zero, paintSize, isViewOriginal())
-              : _buildScrollbarNonTextureRender(m, paintSize, s);
-      return NotificationListener<ScrollNotification>(
-          onNotification: (notification) {
-            c.updateScrollPercent();
-            return false;
-          },
-          child: mouseRegion(
-            child: Obx(() => _buildCrossScrollbarFromLayout(
-                  context,
-                  _buildListener(paintWidget),
-                  c.size,
-                  paintSize,
-                  c.scrollHorizontal,
-                  c.scrollVertical,
-                )),
-          ));
-    } else {
-      if (c.size.width > 0 && c.size.height > 0) {
+    return Obx(() {
+      stateGlobal.fullscreen.value;
+      stateGlobal.spanWindowPhysicalFrame.value;
+      stateGlobal.spanLocalMonitors.length;
+      final spanLayout =
+          widget.ffi.ffiModel.buildSpanDisplayLayout(devicePixelRatio: dpr);
+      if (spanLayout != null) {
+        final paintWidget = _BuildPaintTextureRender(
+          c,
+          s,
+          Offset.zero,
+          c.size.width > 0 && c.size.height > 0
+              ? c.size
+              : MediaQuery.sizeOf(context),
+          isViewOriginal(),
+          spanLayout: spanLayout,
+        );
+        return mouseRegion(child: _buildListener(paintWidget));
+      }
+      if (c.imageOverflow.isTrue && c.scrollStyle != ScrollStyle.scrollauto) {
+        final paintWidth = c.getDisplayWidth() * s;
+        final paintHeight = c.getDisplayHeight() * s;
+        final paintSize = Size(paintWidth, paintHeight);
         final paintWidget =
             m.useTextureRender || widget.ffi.ffiModel.pi.forceTextureRender
                 ? _BuildPaintTextureRender(
-                    c,
-                    s,
-                    Offset(
-                      isLinux ? c.x.toInt().toDouble() : c.x,
-                      isLinux ? c.y.toInt().toDouble() : c.y,
-                    ),
+                    c, s, Offset.zero, paintSize, isViewOriginal())
+                : _buildScrollbarNonTextureRender(m, paintSize, s);
+        return NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              c.updateScrollPercent();
+              return false;
+            },
+            child: mouseRegion(
+              child: Obx(() => _buildCrossScrollbarFromLayout(
+                    context,
+                    _buildListener(paintWidget),
                     c.size,
-                    isViewOriginal())
-                : _buildScrollAutoNonTextureRender(m, c, s);
-        return mouseRegion(child: _buildListener(paintWidget));
+                    paintSize,
+                    c.scrollHorizontal,
+                    c.scrollVertical,
+                  )),
+            ));
       } else {
-        return Container();
+        if (c.size.width > 0 && c.size.height > 0) {
+          final paintWidget =
+              m.useTextureRender || widget.ffi.ffiModel.pi.forceTextureRender
+                  ? _BuildPaintTextureRender(
+                      c,
+                      s,
+                      Offset(
+                        isLinux ? c.x.toInt().toDouble() : c.x,
+                        isLinux ? c.y.toInt().toDouble() : c.y,
+                      ),
+                      c.size,
+                      isViewOriginal())
+                  : _buildScrollAutoNonTextureRender(m, c, s);
+          return mouseRegion(child: _buildListener(paintWidget));
+        } else {
+          return Container();
+        }
       }
-    }
+    });
   }
 
   /// Matches desktop cursors to the rendered image and native pixel units.
@@ -1213,6 +1296,9 @@ class _ImagePaintState extends State<ImagePaint> {
   /// Unzoomed Adaptive/Custom views preserve macOS cursors' point dimensions.
   double _getDesktopCursorScale(CanvasModel c, double dpr) {
     final peer = widget.ffi.ffiModel;
+    final spanLayout = peer.buildSpanDisplayLayout(devicePixelRatio: dpr);
+    final effectiveCanvasScale =
+        spanLayout != null ? _cursorSpanScale.value : c.scale;
     if (!zoomCursor.value &&
         peer.pi.platform == kPeerPlatformMacOS &&
         (c.viewStyle.style == kRemoteViewStyleAdaptive ||
@@ -1225,7 +1311,7 @@ class _ImagePaintState extends State<ImagePaint> {
         final scale = 1.0 / _cursorDisplayScale.value;
         return isWindows ? scale : scale / dpr;
       }
-      final scale = c.scale / _cursorDisplayScale.value;
+      final scale = effectiveCanvasScale / _cursorDisplayScale.value;
       return isWindows ? scale * dpr : scale;
     }
     if (!zoomCursor.value || c.viewStyle.style == kRemoteViewStyleOriginal) {
@@ -1233,7 +1319,9 @@ class _ImagePaintState extends State<ImagePaint> {
       final scale = _getCursorScaleForDisplay(1.0);
       return isWindows ? scale : scale / dpr;
     }
-    final scale = _getCursorScaleForDisplay(c.scale);
+    final scale = spanLayout != null && peer.pi.platform == kPeerPlatformMacOS
+        ? effectiveCanvasScale * _cursorDisplayScale.value
+        : _getCursorScaleForDisplay(effectiveCanvasScale);
     return isWindows ? scale * dpr : scale;
   }
 
@@ -1294,10 +1382,39 @@ class _ImagePaintState extends State<ImagePaint> {
   }
 
   Widget _BuildPaintTextureRender(
-      CanvasModel c, double s, Offset offset, Size size, bool isViewOriginal) {
+      CanvasModel c, double s, Offset offset, Size size, bool isViewOriginal,
+      {SpanDisplayLayout? spanLayout}) {
     final ffiModel = c.parent.target!.ffiModel;
     final displays = ffiModel.pi.getCurDisplays();
     final children = <Widget>[];
+    if (spanLayout != null) {
+      for (final slot in spanLayout.slots) {
+        if (slot.remoteDisplayIndex < 0 ||
+            slot.remoteDisplayIndex >= ffiModel.pi.displays.length) {
+          continue;
+        }
+        final display = ffiModel.pi.displays[slot.remoteDisplayIndex];
+        final textureId =
+            widget.ffi.textureModel.getTextureId(slot.remoteDisplayIndex);
+        children.add(Positioned.fromRect(
+          rect: slot.drawLogicalRect,
+          child: _trackCursorDisplay(
+            Obx(() => Texture(
+                  textureId: textureId.value,
+                  filterQuality:
+                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                )),
+            display,
+            spanSlotScale: slot.scale,
+          ),
+        ));
+      }
+      return SizedBox(
+        width: size.width,
+        height: size.height,
+        child: Stack(children: children),
+      );
+    }
     final rect = ffiModel.rect;
     if (rect == null) {
       return Container();
@@ -1333,16 +1450,25 @@ class _ImagePaintState extends State<ImagePaint> {
     );
   }
 
-  Widget _trackCursorDisplay(Widget child, Display display) {
+  Widget _trackCursorDisplay(Widget child, Display display,
+      {double? spanSlotScale}) {
     final peer = widget.ffi.ffiModel;
-    if (!isDesktop ||
-        !peer.isPeerLinux ||
-        peer.pi.currentDisplay != kAllDisplayValue) {
+    final trackSpan = spanSlotScale != null;
+    if (!trackSpan &&
+        (!isDesktop ||
+            !peer.isPeerLinux ||
+            peer.pi.currentDisplay != kAllDisplayValue)) {
       return child;
     }
+    void updateScale() {
+      _cursorDisplayScale.value = display.scale > 0 ? display.scale : 1.0;
+      if (spanSlotScale != null) {
+        _cursorSpanScale.value = spanSlotScale;
+      }
+    }
     return MouseRegion(
-      onEnter: (_) => _cursorDisplayScale.value = display.scale,
-      onHover: (_) => _cursorDisplayScale.value = display.scale,
+      onEnter: (_) => updateScale(),
+      onHover: (_) => updateScale(),
       child: child,
     );
   }
@@ -1494,23 +1620,54 @@ class CursorPaint extends StatelessWidget {
       }
     }
 
-    double x = (m.x - hotx) * c.scale + cx;
-    double y = (m.y - hoty) * c.scale + cy;
-    double scale = 1.0;
     final isViewOriginal = c.viewStyle.style == kRemoteViewStyleOriginal;
-    if (zoomCursor.value || isViewOriginal) {
-      x = m.x - hotx + cx / c.scale;
-      y = m.y - hoty + cy / c.scale;
-      scale = c.scale;
-    }
+    return Obx(() {
+      stateGlobal.fullscreen.value;
+      stateGlobal.spanWindowPhysicalFrame.value;
+      stateGlobal.spanLocalMonitors.length;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final spanLayout = c.parent.target?.ffiModel
+          .buildSpanDisplayLayout(devicePixelRatio: dpr);
+      if (spanLayout != null) {
+        final proj = spanLayout.remoteToLocal(m.offset.dx, m.offset.dy);
+        if (proj != null) {
+          final slotScale = proj.slot.scale;
+          double sx = proj.localOffset.dx - hotx * slotScale;
+          double sy = proj.localOffset.dy - hoty * slotScale;
+          double sScale = 1.0;
+          if (zoomCursor.value || isViewOriginal) {
+            sx = proj.localOffset.dx / slotScale - hotx;
+            sy = proj.localOffset.dy / slotScale - hoty;
+            sScale = slotScale;
+          }
+          return CustomPaint(
+            painter: ImagePainter(
+              image: m.image ?? preDefaultCursor.image,
+              x: sx,
+              y: sy,
+              scale: sScale,
+            ),
+          );
+        }
+      }
 
-    return CustomPaint(
-      painter: ImagePainter(
-        image: m.image ?? preDefaultCursor.image,
-        x: x,
-        y: y,
-        scale: scale,
-      ),
-    );
+      double x = (m.x - hotx) * c.scale + cx;
+      double y = (m.y - hoty) * c.scale + cy;
+      double scale = 1.0;
+      if (zoomCursor.value || isViewOriginal) {
+        x = m.x - hotx + cx / c.scale;
+        y = m.y - hoty + cy / c.scale;
+        scale = c.scale;
+      }
+
+      return CustomPaint(
+        painter: ImagePainter(
+          image: m.image ?? preDefaultCursor.image,
+          x: x,
+          y: y,
+          scale: scale,
+        ),
+      );
+    });
   }
 }

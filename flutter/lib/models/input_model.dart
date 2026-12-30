@@ -1521,7 +1521,15 @@ class InputModel {
 
   /// Update the pointer lock center position based on current window frame.
   Future<void> updatePointerLockCenter({Offset? localCenter}) {
-    return _relativeMouse.updatePointerLockCenter(localCenter: localCenter);
+    final effectiveCenter = localCenter ??
+        parent.target?.ffiModel
+            .buildSpanDisplayLayout(
+                devicePixelRatio: ui.window.devicePixelRatio > 0
+                    ? ui.window.devicePixelRatio
+                    : devicePixelRatio)
+            ?.primarySlotLogicalRect
+            .center;
+    return _relativeMouse.updatePointerLockCenter(localCenter: effectiveCenter);
   }
 
   /// Get the current image widget size (for comparison to avoid unnecessary updates).
@@ -2248,6 +2256,27 @@ class InputModel {
     bool edgeScroll = false,
   }) {
     final ffiModel = parent.target!.ffiModel;
+    final spanLayout = ffiModel.buildSpanDisplayLayout(
+        devicePixelRatio: ui.window.devicePixelRatio > 0
+            ? ui.window.devicePixelRatio
+            : devicePixelRatio);
+    if (spanLayout != null) {
+      y -= CanvasModel.topToEdge;
+      x -= CanvasModel.leftToEdge;
+      if (isMove) {
+        parent.target!.canvasModel.updateLocalCursor(x, y);
+      }
+      return spanLayout.localToRemote(
+        x,
+        y,
+        isWindowsPeer: peerPlatform == kPeerPlatformWindows,
+        isMouseKind: kind == kPointerEventKindMouse,
+        onExit: onExit,
+        isPrimaryMouseUp:
+            buttons == kPrimaryMouseButton && evtType == kMouseEventTypeUp,
+      );
+    }
+
     CanvasCoords canvas =
         CanvasCoords.fromCanvasModel(parent.target!.canvasModel);
     Rect? rect = ffiModel.rect;

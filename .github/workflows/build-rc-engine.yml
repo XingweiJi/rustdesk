@@ -227,13 +227,19 @@ jobs:
             Write-Host "Ignore optional printer driver download error."
           }
 
-      - name: Run Rust unit tests (single-session & fps_control)
+      - name: Run Flutter unit tests (span display layout)
+        working-directory: flutter
+        run: flutter test test/span_display_layout_test.dart
+
+      - name: Run Rust unit tests (single-session, fps_control & span display)
         shell: bash
         run: |
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
           cargo test --locked --release --lib manual_fps_update_allows_the_same_automatic_limit_again --features "$FEATURES"
           cargo test --locked --release --lib direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog --features "$FEATURES"
+          cargo test --locked --release --lib local_display_rank_tests --features "$FEATURES"
+          cargo test --locked --release --lib span_init_resolution_tests --features "$FEATURES"
 
       - name: Download RustDeskTempTopMostWindow artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c

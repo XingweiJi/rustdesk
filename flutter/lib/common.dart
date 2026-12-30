@@ -14,6 +14,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
+import 'package:flutter_hbb/models/span_display_layout.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -3426,7 +3427,9 @@ Future<List<Rect>> getScreenRectList() async {
 }
 
 openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
-    {bool updateCursorPos = true, bool recordSelection = true}) {
+    {bool updateCursorPos = true,
+    bool recordSelection = true,
+    bool syncSpan = true}) {
   if (recordSelection) {
     ffi.ffiModel.lastUserDisplay = i;
     ffi.ffiModel.cancelPendingRestoreTimer();
@@ -3452,6 +3455,28 @@ openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
   );
   ffi.ffiModel.switchToNewDisplay(i, ffi.sessionId, ffi.id,
       updateCursorPos: updateCursorPos);
+  if (syncSpan && isWindows && ffi.ffiModel.spanAllDisplaysEnabled) {
+    final localMonitors =
+        LocalMonitorInfo.parseFromJson(bind.mainGetDisplays());
+    if (i == kAllDisplayValue) {
+      final spanRect = SpanDisplayLayout.computeSpanPhysicalRect(
+        localMonitors: localMonitors,
+        remoteDisplayCount: pi.displays.length,
+      );
+      unawaited(stateGlobal.setSpanFullscreenConfig(
+        spanRect: spanRect,
+        localMonitors: localMonitors,
+      ));
+    } else {
+      final primaryRect =
+          localMonitors.isNotEmpty ? localMonitors.first.physicalRect : null;
+      unawaited(stateGlobal.setSpanFullscreenConfig(
+        spanRect: null,
+        localMonitors: localMonitors,
+        singleMonitorFallbackRect: primaryRect,
+      ));
+    }
+  }
 }
 
 // Open new tab or window to show this monitor.

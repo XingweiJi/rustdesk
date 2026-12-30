@@ -1840,7 +1840,45 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 return;
             }
             if !self.is_view_camera() {
-                self.try_change_init_resolution(pi.current_display);
+                let span_all_displays = self
+                    .lc
+                    .read()
+                    .unwrap()
+                    .get_ui_flutter("rc_span_all_displays")
+                    == "Y";
+                if span_all_displays
+                    && pi.displays.len() > 1
+                    && crate::common::is_support_multi_ui_session_num(
+                        self.lc.read().unwrap().version,
+                    )
+                {
+                    let display_sizes: Vec<(i32, i32)> = pi
+                        .displays
+                        .iter()
+                        .map(|d| {
+                            let s = if d.scale > 1.0 { d.scale } else { 1.0 };
+                            (
+                                ((d.width as f64) / s).round() as i32,
+                                ((d.height as f64) / s).round() as i32,
+                            )
+                        })
+                        .collect();
+                    let custom_by_slot: Vec<(i32, (i32, i32))> = {
+                        let lc = self.lc.read().unwrap();
+                        (0..pi.displays.len() as i32)
+                            .filter_map(|slot| lc.get_custom_resolution(slot).map(|wh| (slot, wh)))
+                            .collect()
+                    };
+                    for (disp_idx, w, h) in plan_span_init_resolutions(
+                        &display_sizes,
+                        pi.current_display,
+                        &custom_by_slot,
+                    ) {
+                        self.do_change_resolution(disp_idx, w, h);
+                    }
+                } else {
+                    self.try_change_init_resolution(pi.current_display);
+                }
                 let p = self.lc.read().unwrap().should_auto_login();
                 if !p.is_empty() {
                     crate::client::auto_login(p, &pi, self.clone());
@@ -2113,3 +2151,67 @@ async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
 }
+
+/// Orders remote display indices with `primary_display` first (matching `SpanDisplayLayout`
+/// slot pairing) and returns `(remote_display_idx, target_w, target_h)` for each slot whose
+/// saved custom resolution differs from the remote display's current resolution.
+fn plan_span_init_resolutions(
+    remote_sizes: &[(i32, i32)],
+    primary_display: i32,
+    custom_by_slot: &[(i32, (i32, i32))],
+) -> Vec<(i32, i32, i32)> {
+    if remote_sizes.is_empty() || custom_by_slot.is_empty() {
+        return Vec::new();
+    }
+    let primary = if primary_display >= 0 && (primary_display as usize) < remote_sizes.len() {
+        primary_display as usize
+    } else {
+        0
+    };
+    let mut ordered_remote = Vec::with_capacity(remote_sizes.len());
+    ordered_remote.push(primary);
+    for idx in 0..remote_sizes.len() {
+        if idx != primary {
+            ordered_remote.push(idx);
+        }
+    }
+
+    let mut planned = Vec::new();
+    for &(slot, (w, h)) in custom_by_slot {
+        if slot < 0 || w <= 0 || h <= 0 {
+            continue;
+        }
+        if let Some(&remote_idx) = ordered_remote.get(slot as usize) {
+            let (cur_w, cur_h) = remote_sizes[remote_idx];
+            if cur_w != w || cur_h != h {
+                planned.push((remote_idx as i32, w, h));
+            }
+        }
+    }
+    planned
+}
+
+#[cfg(test)]
+mod span_init_resolution_tests {
+    use super::plan_span_init_resolutions;
+
+    #[test]
+    fn maps_slot_zero_to_remote_primary_and_skips_matching_resolutions() {
+        // Remote display 1 is primary (already 1920x1080), remote display 0 is secondary (1600x900).
+        let remote = vec![(1600, 900), (1920, 1080)];
+        let custom = vec![(0, (1920, 1080)), (1, (2048, 1152))];
+        let planned = plan_span_init_resolutions(&remote, 1, &custom);
+        // Slot 0 -> remote display 1 already matches 1920x1080 (skipped).
+        // Slot 1 -> remote display 0 changes to 2048x1152.
+        assert_eq!(planned, vec![(0, 2048, 1152)]);
+    }
+
+    #[test]
+    fn updates_both_displays_when_both_differ() {
+        let remote = vec![(1440, 900), (1440, 900)];
+        let custom = vec![(0, (1920, 1080)), (1, (2560, 1440))];
+        let planned = plan_span_init_resolutions(&remote, 0, &custom);
+        assert_eq!(planned, vec![(0, 1920, 1080), (1, 2560, 1440)]);
+    }
+}
+

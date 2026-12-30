@@ -5010,6 +5010,186 @@ pub(super) fn get_pids_with_first_arg_by_wmic<S1: AsRef<str>, S2: AsRef<str>>(
         .unwrap_or_default()
 }
 
+/// Queries Windows Connecting and Configuring Displays (CCD) active path priority
+/// (`QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`) and returns uppercase GDI device names
+/// (e.g. `\\.\DISPLAY1`) mapped to their official 0-based priority rank.
+pub fn query_ccd_display_ranks() -> std::collections::HashMap<String, i32> {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct WinLuid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathSourceInfo {
+        adapter_id: WinLuid,
+        id: u32,
+        mode_info_idx: u32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigRational {
+        numerator: u32,
+        denominator: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathTargetInfo {
+        adapter_id: WinLuid,
+        id: u32,
+        mode_info_idx: u32,
+        output_technology: u32,
+        rotation: u32,
+        scaling: u32,
+        refresh_rate: DisplayConfigRational,
+        scan_line_ordering: u32,
+        target_available: i32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathInfo {
+        source_info: DisplayConfigPathSourceInfo,
+        target_info: DisplayConfigPathTargetInfo,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigModeInfo {
+        info_type: u32,
+        id: u32,
+        adapter_id: WinLuid,
+        data: [u64; 6],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigDeviceInfoHeader {
+        info_type: u32,
+        size: u32,
+        adapter_id: WinLuid,
+        id: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigSourceDeviceName {
+        header: DisplayConfigDeviceInfoHeader,
+        view_gdi_device_name: [u16; 32],
+    }
+
+    // Compile-time assertions matching Microsoft wingdi.h CCD struct layouts.
+    const _: [u8; 72] = [0; std::mem::size_of::<DisplayConfigPathInfo>()];
+    const _: [u8; 64] = [0; std::mem::size_of::<DisplayConfigModeInfo>()];
+    const _: [u8; 84] = [0; std::mem::size_of::<DisplayConfigSourceDeviceName>()];
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDisplayConfigBufferSizes(
+            flags: u32,
+            num_path_array_elements: *mut u32,
+            num_mode_info_array_elements: *mut u32,
+        ) -> i32;
+        fn QueryDisplayConfig(
+            flags: u32,
+            num_path_array_elements: *mut u32,
+            path_array: *mut DisplayConfigPathInfo,
+            num_mode_info_array_elements: *mut u32,
+            mode_info_array: *mut DisplayConfigModeInfo,
+            current_topology_id: *mut u32,
+        ) -> i32;
+        fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+    }
+
+    const QDC_ONLY_ACTIVE_PATHS: u32 = 0x0000_0002;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: u32 = 1;
+
+    let mut out = std::collections::HashMap::new();
+    let mut paths: Vec<DisplayConfigPathInfo> = Vec::new();
+    let mut num_paths: u32 = 0;
+
+    for _ in 0..3 {
+        let mut path_count: u32 = 0;
+        let mut mode_count: u32 = 0;
+        let ret = unsafe {
+            GetDisplayConfigBufferSizes(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                &mut mode_count,
+            )
+        };
+        if ret != ERROR_SUCCESS || path_count == 0 {
+            return out;
+        }
+        let mut path_buf = vec![DisplayConfigPathInfo::default(); path_count as usize];
+        let mut mode_buf = vec![DisplayConfigModeInfo::default(); (mode_count.max(1)) as usize];
+        let mut actual_paths = path_count;
+        let mut actual_modes = mode_buf.len() as u32;
+        let ret = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut actual_paths,
+                path_buf.as_mut_ptr(),
+                &mut actual_modes,
+                mode_buf.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ret == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if ret != ERROR_SUCCESS {
+            return out;
+        }
+        paths = path_buf;
+        num_paths = actual_paths;
+        break;
+    }
+
+    let mut rank: i32 = 0;
+    for p in paths.iter().take(num_paths as usize) {
+        let mut src = DisplayConfigSourceDeviceName {
+            header: DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: std::mem::size_of::<DisplayConfigSourceDeviceName>() as u32,
+                adapter_id: p.source_info.adapter_id,
+                id: p.source_info.id,
+            },
+            view_gdi_device_name: [0u16; 32],
+        };
+        let ret = unsafe {
+            DisplayConfigGetDeviceInfo(&mut src.header as *mut DisplayConfigDeviceInfoHeader)
+        };
+        if ret != ERROR_SUCCESS {
+            continue;
+        }
+        let nul_pos = src
+            .view_gdi_device_name
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(src.view_gdi_device_name.len());
+        let dev_name = String::from_utf16_lossy(&src.view_gdi_device_name[..nul_pos])
+            .trim()
+            .to_uppercase();
+        if dev_name.is_empty() || out.contains_key(&dev_name) {
+            continue;
+        }
+        out.insert(dev_name, rank);
+        rank += 1;
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1728,22 +1728,7 @@ pub fn main_get_displays() -> SyncReturn<String> {
     #[cfg(target_os = "ios")]
     let display_info = "".to_owned();
     #[cfg(not(target_os = "ios"))]
-    let mut display_info = "".to_owned();
-    #[cfg(not(target_os = "ios"))]
-    if let Ok(displays) = crate::display_service::try_get_displays() {
-        let displays = displays
-            .iter()
-            .map(|d| {
-                HashMap::from([
-                    ("x", d.origin().0),
-                    ("y", d.origin().1),
-                    ("w", d.width() as i32),
-                    ("h", d.height() as i32),
-                ])
-            })
-            .collect::<Vec<_>>();
-        display_info = serde_json::to_string(&displays).unwrap_or_default();
-    }
+    let display_info = crate::display_service::local_displays_json();
     SyncReturn(display_info)
 }
 

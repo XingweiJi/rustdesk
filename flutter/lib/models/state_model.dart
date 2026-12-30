@@ -1,9 +1,12 @@
+import 'dart:ui';
+
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:get/get.dart';
 
 import '../consts.dart';
 import './platform_model.dart';
+import './span_display_layout.dart';
 
 enum SvcStatus { notReady, connecting, ready }
 
@@ -15,6 +18,10 @@ class StateGlobal {
   final RxBool _showTabBar = true.obs;
   final RxDouble _resizeEdgeSize = RxDouble(windowResizeEdgeSize);
   final RxDouble _windowBorderWidth = RxDouble(kWindowBorderWidth);
+  Rect? _spanFullscreenRect;
+  final Rxn<Rect> spanWindowPhysicalFrame = Rxn<Rect>();
+  final RxList<LocalMonitorInfo> spanLocalMonitors = <LocalMonitorInfo>[].obs;
+  int _spanApplyGeneration = 0;
   final RxBool showRemoteToolBar = false.obs;
   final svcStatus = SvcStatus.notReady.obs;
   final RxInt videoConnCount = 0.obs;
@@ -101,15 +108,110 @@ class StateGlobal {
     }
   }
 
+  bool get isSpanFullscreenActive =>
+      isWindows && _fullscreen.isTrue && _spanFullscreenRect != null;
+
+  Rect? get spanFullscreenRect => _spanFullscreenRect;
+
+  Future<void> applySpanWindowFrame(Rect targetRect) async {
+    if (!isWindows || windowId < 0) {
+      return;
+    }
+    final gen = ++_spanApplyGeneration;
+    final wc = WindowController.fromWindowId(windowId);
+    await wc.setFrame(targetRect);
+    spanWindowPhysicalFrame.value = targetRect;
+
+    // Moving a borderless window across mixed-DPI monitors triggers WM_DPICHANGED
+    // inside Windows FlutterWindow, which can override the requested bounds with a
+    // DPI-rescaled rectangle. Verify once after settle and snap to exact bounds.
+    await Future.delayed(const Duration(milliseconds: 100));
+    if (gen != _spanApplyGeneration ||
+        !_fullscreen.isTrue ||
+        _spanFullscreenRect != targetRect) {
+      return;
+    }
+    var actual = await wc.getFrame();
+    if ((actual.left - targetRect.left).abs() > 1 ||
+        (actual.top - targetRect.top).abs() > 1 ||
+        (actual.width - targetRect.width).abs() > 1 ||
+        (actual.height - targetRect.height).abs() > 1) {
+      await wc.setFrame(targetRect);
+      await Future.delayed(const Duration(milliseconds: 60));
+      if (gen != _spanApplyGeneration ||
+          !_fullscreen.isTrue ||
+          _spanFullscreenRect != targetRect) {
+        return;
+      }
+      actual = await wc.getFrame();
+    }
+    if (actual.width > 0 && actual.height > 0) {
+      spanWindowPhysicalFrame.value = actual;
+    }
+  }
+
+  Future<void> setSpanFullscreenConfig({
+    required Rect? spanRect,
+    required List<LocalMonitorInfo> localMonitors,
+    Rect? singleMonitorFallbackRect,
+  }) async {
+    _spanFullscreenRect = spanRect;
+    spanLocalMonitors.assignAll(localMonitors);
+    if (!isWindows) {
+      spanWindowPhysicalFrame.value = null;
+      return;
+    }
+    if (_fullscreen.isTrue) {
+      if (spanRect != null) {
+        await applySpanWindowFrame(spanRect);
+      } else {
+        ++_spanApplyGeneration;
+        spanWindowPhysicalFrame.value = null;
+        if (singleMonitorFallbackRect != null && windowId >= 0) {
+          final wc = WindowController.fromWindowId(windowId);
+          await wc.setFrame(singleMonitorFallbackRect);
+          await Future.delayed(const Duration(milliseconds: 80));
+          if (_fullscreen.isTrue && _spanFullscreenRect == null) {
+            final actual = await wc.getFrame();
+            if ((actual.left - singleMonitorFallbackRect.left).abs() > 1 ||
+                (actual.top - singleMonitorFallbackRect.top).abs() > 1 ||
+                (actual.width - singleMonitorFallbackRect.width).abs() > 1 ||
+                (actual.height - singleMonitorFallbackRect.height).abs() > 1) {
+              await wc.setFrame(singleMonitorFallbackRect);
+            }
+          }
+        }
+      }
+    } else {
+      ++_spanApplyGeneration;
+      spanWindowPhysicalFrame.value = null;
+    }
+  }
+
+  void clearSpanFullscreenConfig() {
+    ++_spanApplyGeneration;
+    _spanFullscreenRect = null;
+    spanWindowPhysicalFrame.value = null;
+    spanLocalMonitors.clear();
+  }
+
   procFullscreenNative(bool procWnd) {
     refreshResizeEdgeSize();
     print("fullscreen: $fullscreen, resizeEdgeSize: ${_resizeEdgeSize.value}");
     _windowBorderWidth.value = fullscreen.isTrue ? 0 : kWindowBorderWidth;
+    if (!_fullscreen.isTrue) {
+      ++_spanApplyGeneration;
+      spanWindowPhysicalFrame.value = null;
+    }
     if (procWnd) {
       final wc = WindowController.fromWindowId(windowId);
-      wc.setFullscreen(_fullscreen.isTrue).then((_) {
+      wc.setFullscreen(_fullscreen.isTrue).then((_) async {
         // We remove the redraw (width + 1, height + 1), because this issue cannot be reproduced.
         // https://github.com/rustdesk/rustdesk/issues/9675
+        final spanRect = _spanFullscreenRect;
+        if (isWindows && _fullscreen.isTrue && spanRect != null) {
+          await applySpanWindowFrame(spanRect);
+        }
       });
     }
   }
