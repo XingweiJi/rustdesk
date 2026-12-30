@@ -2270,3 +2270,144 @@ mod update_tests {
         std::fs::remove_dir_all(test_dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod display_mode_selection_tests {
+    const DISPLAY_MODE_VALID_FLAG: u32 = 0x0000_0001;
+    const DISPLAY_MODE_SAFE_FLAG: u32 = 0x0000_0002;
+    const DISPLAY_MODE_INTERLACED_FLAG: u32 = 0x0000_0040;
+    const DISPLAY_MODE_STRETCHED_FLAG: u32 = 0x0000_0800;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    #[derive(Clone, Copy, Debug)]
+    struct MacDisplayModeDescriptor {
+        width: u32,
+        height: u32,
+        refresh_rate: f64,
+        bit_depth: usize,
+        io_flags: u32,
+        is_hidpi: bool,
+        is_usable_for_desktop_gui: bool,
+    }
+
+    extern "C" {
+        fn MacSelectDisplayModeCandidates(
+            modes: *const MacDisplayModeDescriptor,
+            count: u32,
+            target_width: u32,
+            target_height: u32,
+            current_refresh_rate: f64,
+            current_bit_depth: usize,
+            try_hidpi: bool,
+            out_indices: *mut u32,
+            max_out: u32,
+        ) -> u32;
+    }
+
+    fn rank(
+        modes: &[MacDisplayModeDescriptor],
+        target_w: u32,
+        target_h: u32,
+        cur_hz: f64,
+        cur_depth: usize,
+        try_hidpi: bool,
+    ) -> Vec<u32> {
+        let mut out = vec![0u32; modes.len()];
+        let n = unsafe {
+            MacSelectDisplayModeCandidates(
+                modes.as_ptr(),
+                modes.len() as u32,
+                target_w,
+                target_h,
+                cur_hz,
+                cur_depth,
+                try_hidpi,
+                out.as_mut_ptr(),
+                out.len() as u32,
+            )
+        };
+        out.truncate(n as usize);
+        out
+    }
+
+    fn mode(
+        width: u32,
+        height: u32,
+        refresh_rate: f64,
+        bit_depth: usize,
+        io_flags: u32,
+        is_hidpi: bool,
+        is_usable_for_desktop_gui: bool,
+    ) -> MacDisplayModeDescriptor {
+        MacDisplayModeDescriptor {
+            width,
+            height,
+            refresh_rate,
+            bit_depth,
+            io_flags,
+            is_hidpi,
+            is_usable_for_desktop_gui,
+        }
+    }
+
+    #[test]
+    fn mac_display_mode_filters_non_gui_trailing_mode_like_dell_u2724d() {
+        let modes = [
+            mode(2560, 1440, 120.0, 32, 0x0200_0007, false, true),
+            mode(
+                1920,
+                1080,
+                120.0,
+                32,
+                DISPLAY_MODE_VALID_FLAG | DISPLAY_MODE_SAFE_FLAG,
+                false,
+                true,
+            ),
+            mode(1920, 1080, 120.0, 32, DISPLAY_MODE_VALID_FLAG, false, false),
+        ];
+        assert_eq!(rank(&modes, 1920, 1080, 120.0, 32, true), vec![1]);
+    }
+
+    #[test]
+    fn mac_display_mode_prefers_safe_hidpi_and_keeps_fallback_order() {
+        let safe = DISPLAY_MODE_VALID_FLAG | DISPLAY_MODE_SAFE_FLAG;
+        let modes = [
+            mode(1920, 1080, 120.0, 32, DISPLAY_MODE_VALID_FLAG, true, true), // unsafe HiDPI
+            mode(1920, 1080, 120.0, 32, safe | DISPLAY_MODE_STRETCHED_FLAG, false, true),
+            mode(1920, 1080, 120.0, 32, safe, false, true),                   // safe non-HiDPI #1
+            mode(1920, 1080, 120.0, 32, safe, true, true),                    // safe HiDPI
+            mode(1920, 1080, 120.0, 32, safe | DISPLAY_MODE_INTERLACED_FLAG, true, true),
+            mode(1920, 1080, 120.0, 32, safe, false, true),                   // safe non-HiDPI #2
+        ];
+        assert_eq!(
+            rank(&modes, 1920, 1080, 120.0, 32, true),
+            vec![3, 2, 5, 1, 4, 0]
+        );
+        // With try_hidpi = false, first safe non-interlaced non-stretched mode wins regardless of HiDPI.
+        assert_eq!(
+            rank(&modes, 1920, 1080, 120.0, 32, false),
+            vec![2, 3, 5, 1, 4, 0]
+        );
+    }
+
+    #[test]
+    fn mac_display_mode_supports_near_refresh_and_refresh_or_depth_fallback() {
+        let safe = DISPLAY_MODE_VALID_FLAG | DISPLAY_MODE_SAFE_FLAG;
+        let modes = [
+            mode(1920, 1080, 30.0, 32, safe, false, true),
+            mode(1920, 1080, 60.0, 32, safe, false, true),
+            mode(1920, 1080, 119.88, 32, safe, false, true),
+            mode(1920, 1080, 120.0, 30, safe, false, true),
+        ];
+        // Near refresh rate (119.88 vs 120.0) beats fallback refresh rates; bit-depth match beats depth fallback.
+        assert_eq!(rank(&modes, 1920, 1080, 120.0, 32, true), vec![2, 1, 0, 3]);
+
+        // When current refresh rate (144Hz) has no direct match, closest refresh rate (119.88 -> 60 -> 30) wins.
+        assert_eq!(rank(&modes, 1920, 1080, 144.0, 32, true), vec![2, 1, 0, 3]);
+
+        // When only non-GUI modes exist for target resolution, no candidate is returned.
+        let non_gui_only = [mode(1920, 1080, 120.0, 32, DISPLAY_MODE_VALID_FLAG, false, false)];
+        assert!(rank(&non_gui_only, 1920, 1080, 120.0, 32, true).is_empty());
+    }
+}

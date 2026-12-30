@@ -5,6 +5,9 @@
 #include <Security/AuthorizationTags.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/graphics/IOGraphicsTypes.h>
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <map>
 #include <set>
@@ -140,7 +143,10 @@ size_t bitDepth(CGDisplayModeRef mode) {
     // Deprecated, same display same bpp? 
     // https://stackoverflow.com/questions/8210824/how-to-avoid-cgdisplaymodecopypixelencoding-to-get-bpp
     // https://github.com/libsdl-org/SDL/pull/6628
-	CFStringRef pixelEncoding = CGDisplayModeCopyPixelEncoding(mode);	
+    CFStringRef pixelEncoding = CGDisplayModeCopyPixelEncoding(mode);
+    if (pixelEncoding == NULL) {
+        return depth;
+    }
     // my numerical representation for kIO16BitFloatPixels and kIO32bitFloatPixels	
     // are made up and possibly non-sensical	
     if (kCFCompareEqualTo == CFStringCompare(pixelEncoding, CFSTR(kIO32BitFloatPixels), kCFCompareCaseInsensitive)) {	
@@ -166,6 +172,118 @@ static bool isHiDPIMode(CGDisplayModeRef mode) {
     // Check if the mode is HiDPI by comparing pixel width to width
     // If pixel width is greater than width, it's a HiDPI mode
     return CGDisplayModeGetPixelWidth(mode) > CGDisplayModeGetWidth(mode);
+}
+
+static bool isRefreshRateNear(double a, double b) {
+    if (!std::isfinite(a) || !std::isfinite(b)) {
+        return false;
+    }
+    if (a <= 0.0 && b <= 0.0) {
+        return true;
+    }
+    if (a <= 0.0 || b <= 0.0) {
+        return false;
+    }
+    return std::fabs(a - b) <= 0.5;
+}
+
+struct MacDisplayModeDescriptor {
+    uint32_t width;
+    uint32_t height;
+    double refreshRate;
+    size_t bitDepth;
+    uint32_t ioFlags;
+    bool isHiDPI;
+    bool isUsableForDesktopGUI;
+};
+
+extern "C" uint32_t MacSelectDisplayModeCandidates(
+    const MacDisplayModeDescriptor *modes,
+    uint32_t count,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    double currentRefreshRate,
+    size_t currentBitDepth,
+    bool tryHiDPI,
+    uint32_t *outIndices,
+    uint32_t maxOut
+) {
+    if (modes == NULL || outIndices == NULL || count == 0 || maxOut == 0) {
+        return 0;
+    }
+
+    const double safeCurrentHz = (std::isfinite(currentRefreshRate) && currentRefreshRate > 0.0)
+        ? currentRefreshRate
+        : 0.0;
+
+    std::vector<uint32_t> candidates;
+    candidates.reserve(count);
+    for (uint32_t i = 0; i < count; i++) {
+        const MacDisplayModeDescriptor &m = modes[i];
+        if (!m.isUsableForDesktopGUI) {
+            continue;
+        }
+        if (m.width == targetWidth && m.height == targetHeight) {
+            candidates.push_back(i);
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [&](uint32_t lhsIdx, uint32_t rhsIdx) {
+        const MacDisplayModeDescriptor &a = modes[lhsIdx];
+        const MacDisplayModeDescriptor &b = modes[rhsIdx];
+
+        const bool aDepthMatch = (a.bitDepth == currentBitDepth);
+        const bool bDepthMatch = (b.bitDepth == currentBitDepth);
+        if (aDepthMatch != bDepthMatch) return aDepthMatch;
+
+        const bool aRefreshMatch = isRefreshRateNear(a.refreshRate, safeCurrentHz);
+        const bool bRefreshMatch = isRefreshRateNear(b.refreshRate, safeCurrentHz);
+        if (aRefreshMatch != bRefreshMatch) return aRefreshMatch;
+
+        const bool aSafe = (a.ioFlags & kDisplayModeSafeFlag) != 0;
+        const bool bSafe = (b.ioFlags & kDisplayModeSafeFlag) != 0;
+        if (aSafe != bSafe) return aSafe;
+
+        const bool aNonInterlaced = (a.ioFlags & kDisplayModeInterlacedFlag) == 0;
+        const bool bNonInterlaced = (b.ioFlags & kDisplayModeInterlacedFlag) == 0;
+        if (aNonInterlaced != bNonInterlaced) return aNonInterlaced;
+
+        const bool aNonStretched = (a.ioFlags & kDisplayModeStretchedFlag) == 0;
+        const bool bNonStretched = (b.ioFlags & kDisplayModeStretchedFlag) == 0;
+        if (aNonStretched != bNonStretched) return aNonStretched;
+
+        if (tryHiDPI && a.isHiDPI != b.isHiDPI) {
+            return a.isHiDPI;
+        }
+
+        if (!aRefreshMatch) {
+            const double aHz = (std::isfinite(a.refreshRate) && a.refreshRate > 0.0) ? a.refreshRate : 0.0;
+            const double bHz = (std::isfinite(b.refreshRate) && b.refreshRate > 0.0) ? b.refreshRate : 0.0;
+            const bool aHasHz = aHz > 0.0;
+            const bool bHasHz = bHz > 0.0;
+            if (aHasHz != bHasHz) return aHasHz;
+            if (aHasHz && safeCurrentHz > 0.0) {
+                const long long aDiffKey = std::llround(std::fabs(aHz - safeCurrentHz) * 100.0);
+                const long long bDiffKey = std::llround(std::fabs(bHz - safeCurrentHz) * 100.0);
+                if (aDiffKey != bDiffKey) {
+                    return aDiffKey < bDiffKey;
+                }
+            }
+            const long long aHzKey = std::llround(aHz * 100.0);
+            const long long bHzKey = std::llround(bHz * 100.0);
+            if (aHzKey != bHzKey) {
+                return aHzKey > bHzKey;
+            }
+        }
+
+        return lhsIdx < rhsIdx;
+    });
+
+    const uint32_t outCount = static_cast<uint32_t>(std::min<size_t>(candidates.size(), maxOut));
+    for (uint32_t i = 0; i < outCount; i++) {
+        outIndices[i] = candidates[i];
+    }
+    return outCount;
 }
 
 CFArrayRef getAllModes(CGDirectDisplayID display) {
@@ -202,12 +320,30 @@ extern "C" bool MacGetModes(CGDirectDisplayID display, uint32_t *widths, uint32_
         CGDisplayModeRelease(currentMode);
         return false;
     }
-    uint32_t allModeCount = CFArrayGetCount(allModes);
+    const double currentRefreshRate = CGDisplayModeGetRefreshRate(currentMode);
+    const size_t currentBitDepth = bitDepth(currentMode);
+    uint32_t allModeCount = (uint32_t)CFArrayGetCount(allModes);
     uint32_t realNum = 0;
     for (uint32_t i = 0; i < allModeCount && realNum < max; i++) {
         CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-        if (CGDisplayModeGetRefreshRate(currentMode) == CGDisplayModeGetRefreshRate(mode) &&
-            bitDepth(currentMode) == bitDepth(mode)) {
+        if (!CGDisplayModeIsUsableForDesktopGUI(mode)) {
+            continue;
+        }
+        if (isRefreshRateNear(currentRefreshRate, CGDisplayModeGetRefreshRate(mode)) &&
+            currentBitDepth == bitDepth(mode)) {
+            widths[realNum] = (uint32_t)CGDisplayModeGetWidth(mode);
+            heights[realNum] = (uint32_t)CGDisplayModeGetHeight(mode);
+            hidpis[realNum] = isHiDPIMode(mode);
+            realNum++;
+        }
+    }
+    for (uint32_t i = 0; i < allModeCount && realNum < max; i++) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
+        if (!CGDisplayModeIsUsableForDesktopGUI(mode)) {
+            continue;
+        }
+        if (!(isRefreshRateNear(currentRefreshRate, CGDisplayModeGetRefreshRate(mode)) &&
+              currentBitDepth == bitDepth(mode))) {
             widths[realNum] = (uint32_t)CGDisplayModeGetWidth(mode);
             heights[realNum] = (uint32_t)CGDisplayModeGetHeight(mode);
             hidpis[realNum] = isHiDPIMode(mode);
@@ -240,6 +376,7 @@ static bool setDisplayToMode(CGDirectDisplayID display, CGDisplayModeRef mode) {
     }
     rc = CGConfigureDisplayWithDisplayMode(config, display, mode, NULL);
     if (rc != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(config);
         return false;
     }
     rc = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
@@ -251,11 +388,12 @@ static bool setDisplayToMode(CGDirectDisplayID display, CGDisplayModeRef mode) {
 
 // Set the display to a specific mode based on width and height.
 // Returns true if the display mode was successfully changed, false otherwise.
-// If no such mode is available, it will not change the display mode.
+// If no usable desktop GUI mode is available, it will not change the display mode.
 //
-// If `tryHiDPI` is true, it will try to set the display to a HiDPI mode if available.
-// If no HiDPI mode is available, it will fall back to a non-HiDPI mode with the same resolution.
-// If `tryHiDPI` is false, it sets the display to the first mode with the same resolution, no matter if it's HiDPI or not.
+// Candidates are restricted to CGDisplayModeIsUsableForDesktopGUI(mode) == true and
+// ranked by bit depth match, refresh rate match (with fallback to closest/highest),
+// safety/quality flags, HiDPI preference (`tryHiDPI`), and original order, trying
+// each candidate until WindowServer accepts one.
 extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t height, bool tryHiDPI)
 {
     bool ret = false;
@@ -269,32 +407,43 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
         CGDisplayModeRelease(currentMode);
         return ret;
     }
-    int numModes = CFArrayGetCount(allModes);
-    CGDisplayModeRef preferredHiDPIMode = NULL;
-    CGDisplayModeRef fallbackMode = NULL;
-    for (int i = 0; i < numModes; i++) {
-        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-        if (width == CGDisplayModeGetWidth(mode) &&
-            height == CGDisplayModeGetHeight(mode) && 
-            CGDisplayModeGetRefreshRate(currentMode) == CGDisplayModeGetRefreshRate(mode) &&
-            bitDepth(currentMode) == bitDepth(mode)) {
+    const uint32_t numModes = (uint32_t)CFArrayGetCount(allModes);
+    if (numModes > 0) {
+        std::vector<MacDisplayModeDescriptor> descriptors;
+        descriptors.reserve(numModes);
+        for (uint32_t i = 0; i < numModes; i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
+            MacDisplayModeDescriptor desc{};
+            desc.width = (uint32_t)CGDisplayModeGetWidth(mode);
+            desc.height = (uint32_t)CGDisplayModeGetHeight(mode);
+            desc.refreshRate = CGDisplayModeGetRefreshRate(mode);
+            desc.bitDepth = bitDepth(mode);
+            desc.ioFlags = CGDisplayModeGetIOFlags(mode);
+            desc.isHiDPI = isHiDPIMode(mode);
+            desc.isUsableForDesktopGUI = CGDisplayModeIsUsableForDesktopGUI(mode);
+            descriptors.push_back(desc);
+        }
 
-            if (isHiDPIMode(mode)) {
-                preferredHiDPIMode = mode;
+        std::vector<uint32_t> candidateIndices(numModes, 0);
+        const uint32_t candidateCount = MacSelectDisplayModeCandidates(
+            descriptors.data(),
+            numModes,
+            width,
+            height,
+            CGDisplayModeGetRefreshRate(currentMode),
+            bitDepth(currentMode),
+            tryHiDPI,
+            candidateIndices.data(),
+            numModes
+        );
+
+        for (uint32_t i = 0; i < candidateCount; i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, candidateIndices[i]);
+            if (setDisplayToMode(display, mode)) {
+                ret = true;
                 break;
-            } else {
-                fallbackMode = mode;
-                if (!tryHiDPI) {
-                    break;
-                }
             }
         }
-    }
-
-    if (preferredHiDPIMode) {
-        ret = setDisplayToMode(display, preferredHiDPIMode);
-    } else if (fallbackMode) {
-        ret = setDisplayToMode(display, fallbackMode);
     }
 
     CGDisplayModeRelease(currentMode);
