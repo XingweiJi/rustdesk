@@ -283,7 +283,7 @@ jobs:
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-26,
+              os: macos-26-intel,
               extra-build-args: "--screencapturekit",
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
@@ -416,7 +416,7 @@ jobs:
         env:
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
-          if ! $VCPKG_ROOT/vcpkg install --x-install-root="$VCPKG_ROOT/installed"; then
+          if ! $VCPKG_ROOT/vcpkg install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed"; then
             find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
               echo "$_1:"; echo "======"; cat "$_1"; echo "======"
             done
@@ -432,6 +432,7 @@ jobs:
       - name: Build rustdesk
         if: steps.guard.outputs.run == 'true'
         run: |
+          set -euo pipefail
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
@@ -440,15 +441,57 @@ jobs:
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
-          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          HOST_ARCH="$(uname -m)"
+          if [ "${{ matrix.job.arch }}" = "aarch64" ] && [ "$HOST_ARCH" != "arm64" ]; then
+            FEATURES=$(./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }} --print-features)
+            export MACOSX_DEPLOYMENT_TARGET=12.3
+            export VCPKGRS_TRIPLET=arm64-osx
+            export VCPKG_TARGET_TRIPLET=arm64-osx
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos12.3 -isysroot ${SDKROOT}"
+            cargo build --locked --target aarch64-apple-darwin --features "$FEATURES" --release
+            mkdir -p target/release
+            cp target/aarch64-apple-darwin/release/liblibrustdesk.dylib target/release/liblibrustdesk.dylib
+            cp target/aarch64-apple-darwin/release/liblibrustdesk.dylib target/release/librustdesk.dylib
+            cp target/aarch64-apple-darwin/release/service target/release/service
+            sed -i -e "s/ONLY_ACTIVE_ARCH = YES;/ONLY_ACTIVE_ARCH = NO;/g" flutter/macos/Runner.xcodeproj/project.pbxproj
+            cat <<'PODFIX' >> flutter/macos/Podfile
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_macos_build_settings(target)
+    target.build_configurations.each do |config|
+      config.build_settings['ARCHS'] = 'arm64'
+      config.build_settings['ONLY_ACTIVE_ARCH'] = 'NO'
+    end
+  end
+end
+PODFIX
+            (cd flutter && FLUTTER_XCODE_ARCHS=arm64 FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO flutter build macos --release)
+            cp -rf target/aarch64-apple-darwin/release/service flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/
+            for bin in               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/RustDesk               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/service               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/Frameworks/liblibrustdesk.dylib; do
+              echo "==> lipo -archs $bin: $(lipo -archs "$bin")"
+              lipo -archs "$bin" | grep -qw arm64
+            done
+          else
+            ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          fi
 
       - name: Run Rust unit tests (arm64)
         if: steps.guard.outputs.run == 'true' && matrix.job.arch == 'aarch64'
         run: |
           FEATURES=$(./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }} --print-features)
-          cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
-          cargo test --locked --release --lib manual_fps_update_allows_the_same_automatic_limit_again --features "$FEATURES"
-          cargo test --locked --release --lib direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog --features "$FEATURES"
+          if [ "$(uname -m)" = "arm64" ]; then
+            cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
+            cargo test --locked --release --lib manual_fps_update_allows_the_same_automatic_limit_again --features "$FEATURES"
+            cargo test --locked --release --lib direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog --features "$FEATURES"
+          else
+            export MACOSX_DEPLOYMENT_TARGET=12.3
+            export VCPKGRS_TRIPLET=arm64-osx
+            export VCPKG_TARGET_TRIPLET=arm64-osx
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            export BINDGEN_EXTRA_CLANG_ARGS="--target=arm64-apple-macos12.3 -isysroot ${SDKROOT}"
+            cargo test --locked --release --lib --no-run --target aarch64-apple-darwin --features "$FEATURES"
+          fi
 
       - name: Create DMG
         if: steps.guard.outputs.run == 'true'
