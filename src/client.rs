@@ -4061,6 +4061,20 @@ pub fn start_video_thread<F, T>(
                             let format_changed = handler.decoder.format() != format;
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
+                                    // Measure pure decode + color conversion time before Flutter's
+                                    // render callback so VSync-paced texture/rgba presentation does
+                                    // not misreport decoder capacity as 60 FPS and slash custom_fps.
+                                    let decode_elapsed = start.elapsed();
+                                    if format_changed || skip_beginning == 0 {
+                                        log::info!(
+                                            "Display {} video decode path: format={:?}, render={}, decode_ms={}",
+                                            display,
+                                            format,
+                                            if pixelbuffer { "pixelbuffer" } else { "vram_texture" },
+                                            decode_elapsed.as_millis()
+                                        );
+                                    }
+
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
@@ -4079,7 +4093,7 @@ pub fn start_video_thread<F, T>(
                                         &mut skip_beginning,
                                         &fps,
                                         format_changed,
-                                        start.elapsed(),
+                                        decode_elapsed,
                                         &mut count,
                                         &mut duration,
                                     );

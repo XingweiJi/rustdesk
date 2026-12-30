@@ -1,16 +1,17 @@
 use crate::{quartz, Frame, Pixfmt};
-use std::sync::{Arc, Mutex, TryLockError};
-use std::{io, mem};
+use std::io;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 pub struct Capturer {
     inner: quartz::Capturer,
-    frame: Arc<Mutex<Option<quartz::Frame>>>,
+    frame: Arc<(Mutex<Option<quartz::Frame>>, Condvar)>,
     saved_raw_data: Vec<u8>, // for faster compare and copy
 }
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
-        let frame = Arc::new(Mutex::new(None));
+        let frame = Arc::new((Mutex::new(None), Condvar::new()));
 
         let f = frame.clone();
         let inner = quartz::Capturer::new(
@@ -20,8 +21,10 @@ impl Capturer {
             quartz::PixelFormat::Argb8888,
             Default::default(),
             move |inner| {
-                if let Ok(mut f) = f.lock() {
-                    *f = Some(inner);
+                let (lock, cvar) = &*f;
+                if let Ok(mut slot) = lock.lock() {
+                    *slot = Some(inner);
+                    cvar.notify_one();
                 }
             },
         )
@@ -44,30 +47,32 @@ impl Capturer {
 }
 
 impl crate::TraitCapturer for Capturer {
-    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
-        match self.frame.try_lock() {
-            Ok(mut handle) => {
-                let mut frame = None;
-                mem::swap(&mut frame, &mut handle);
+    fn frame<'a>(&'a mut self, timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        let (lock, cvar) = &*self.frame;
+        let wait_cap = timeout_ms.clamp(Duration::from_millis(1), Duration::from_millis(16));
+        let mut guard = lock
+            .lock()
+            .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        if guard.is_none() {
+            let (next_guard, _) = cvar
+                .wait_timeout(guard, wait_cap)
+                .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+            guard = next_guard;
+        }
+        let frame = guard.take();
+        drop(guard);
 
-                match frame {
-                    Some(mut frame) => {
-                        crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
-                        frame.surface_to_bgra(self.height());
-                        Ok(Frame::PixelBuffer(PixelBuffer {
-                            source: PixelSource::Screen(frame),
-                            width: self.width(),
-                            height: self.height(),
-                        }))
-                    }
-
-                    None => Err(io::ErrorKind::WouldBlock.into()),
-                }
+        match frame {
+            Some(mut frame) => {
+                crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
+                frame.surface_to_bgra(self.height());
+                Ok(Frame::PixelBuffer(PixelBuffer {
+                    source: PixelSource::Screen(frame),
+                    width: self.width(),
+                    height: self.height(),
+                }))
             }
-
-            Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-
-            Err(TryLockError::Poisoned(..)) => Err(io::ErrorKind::Other.into()),
+            None => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 }

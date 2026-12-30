@@ -227,11 +227,13 @@ jobs:
             Write-Host "Ignore optional printer driver download error."
           }
 
-      - name: Run Rust unit tests (single-session & core)
+      - name: Run Rust unit tests (single-session & fps_control)
         shell: bash
         run: |
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
+          cargo test --locked --release --lib manual_fps_update_allows_the_same_automatic_limit_again --features "$FEATURES"
+          cargo test --locked --release --lib direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog --features "$FEATURES"
 
       - name: Download RustDeskTempTopMostWindow artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -445,6 +447,8 @@ jobs:
         run: |
           FEATURES=$(./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }} --print-features)
           cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
+          cargo test --locked --release --lib manual_fps_update_allows_the_same_automatic_limit_again --features "$FEATURES"
+          cargo test --locked --release --lib direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog --features "$FEATURES"
 
       - name: Create DMG
         if: steps.guard.outputs.run == 'true'
@@ -495,6 +499,7 @@ jobs:
           Included patches over upstream `1.5.5`:
           1. **Single-session exclusive remote desktop**: new authenticated `AuthConnType::Remote` connections immediately evict older `AuthConnType::Remote` sessions with a non-retryable close reason (`Closed manually: replaced by a new remote session`), without locking the screen or disrupting companion FileTransfer/Terminal sessions.
           2. **macOS stuck modifier (`Command`/`Meta`) fix**: reset `Enigo` flags before `fix_modifiers`, preserve macOS native `FlagsChanged` bits (`0x20000100`) on modifier key-up, release stuck modifiers across both `Session` and `HID` event taps (with HID-source latch recovery), and release held modifiers on session handoff/disconnect.
+          3. **High-FPS streaming & macOS capture pacing**: separate client decode timing from Flutter render callbacks so VSync-paced presentation never misreports `decode_fps`, stop `fps_control` from shaving 10% on idle direct high-FPS queues, wake macOS `CGDisplayStream` capturer via `Condvar` instead of blind full-frame sleeps, and pass negotiated target FPS (30–120) to `hevc_videotoolbox`.
           EOF
           )
           if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

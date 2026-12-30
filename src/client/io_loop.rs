@@ -1605,6 +1605,13 @@ impl<T: InvokeUiSession> Remote<T> {
         if limited_fps > custom_fps {
             limited_fps = custom_fps;
         }
+        // On high-FPS direct links with no decoder queue backlog, avoid shaving 10% off
+        // decode capacity (e.g. 60 -> 54) unless frames actually start queueing.
+        let idle_target_fps = if direct && min_decode_fps >= 45 {
+            std::cmp::min(min_decode_fps, custom_fps)
+        } else {
+            limited_fps
+        };
         let last_auto_fps = self.last_auto_fps;
         let displays = self.video_threads.keys().cloned().collect::<Vec<_>>();
         let mut fps_trending = |display: usize| {
@@ -1622,7 +1629,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             if len <= 1 {
                 ctl.idle_counter += 1;
-                if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
+                if ctl.idle_counter > 3 && last_auto_fps + 3 <= idle_target_fps {
                     return Some(true);
                 }
             }
@@ -1635,8 +1642,13 @@ impl<T: InvokeUiSession> Remote<T> {
         let should_decrease = trendings.iter().any(|v| *v == Some(false));
         let should_increase = !should_decrease && trendings.iter().any(|v| *v == Some(true));
         if last_auto_fps.is_none() || should_decrease || should_increase {
-            // limited_fps to ensure decoding is faster than encoding
-            let mut auto_fps = limited_fps;
+            // limited_fps to ensure decoding is faster than encoding when queueing;
+            // otherwise use idle_target_fps on direct high-FPS links with empty queues.
+            let mut auto_fps = if !should_decrease && max_queue_len <= 1 {
+                idle_target_fps
+            } else {
+                limited_fps
+            };
             if should_decrease && limited_fps < max_queue_len {
                 auto_fps = limited_fps / 2;
             }
@@ -3284,6 +3296,70 @@ mod tests {
             let msg = Message::parse_from_bytes(&bytes).unwrap();
             assert_eq!(msg.misc().option().custom_fps, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn direct_high_fps_does_not_shave_when_queue_idle_and_recovers_after_backlog() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        let (video_sender, _video_receiver) = std::sync::mpsc::channel();
+        let queue = Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE)));
+        remote.video_threads.insert(
+            0,
+            VideoThread {
+                video_queue: queue.clone(),
+                video_sender,
+                decode_fps: Arc::new(RwLock::new(Some(60))),
+                frame_count: Default::default(),
+                discard_queue: Default::default(),
+                fps_control: Default::default(),
+            },
+        );
+        *remote.handler.lc.read().unwrap().custom_fps.lock().unwrap() = Some(120);
+
+        // Idle queue on direct link keeps full 60 FPS instead of shaving to 54.
+        remote
+            .fps_control(true, HashMap::from([(0, 60)]), &mut peer)
+            .await;
+        let bytes = timeout(1000, far.next())
+            .await
+            .expect("initial idle FPS update was not sent")
+            .unwrap()
+            .unwrap();
+        let msg = Message::parse_from_bytes(&bytes).unwrap();
+        assert_eq!(msg.misc().option().custom_fps, 60);
+
+        // Backlog (>1 frames) engages the 9/10 safety margin -> 54 FPS.
+        let q = queue.read().unwrap();
+        q.force_push(VideoFrame::new());
+        q.force_push(VideoFrame::new());
+        drop(q);
+        remote
+            .fps_control(true, HashMap::from([(0, 60)]), &mut peer)
+            .await;
+        let bytes = timeout(1000, far.next())
+            .await
+            .expect("backlog throttle FPS update was not sent")
+            .unwrap()
+            .unwrap();
+        let msg = Message::parse_from_bytes(&bytes).unwrap();
+        assert_eq!(msg.misc().option().custom_fps, 54);
+
+        // Once queue drains for >3 idle ticks, FPS recovers back to full 60.
+        let q = queue.read().unwrap();
+        while q.pop().is_some() {}
+        drop(q);
+        for _ in 0..4 {
+            remote
+                .fps_control(true, HashMap::from([(0, 54)]), &mut peer)
+                .await;
+        }
+        let bytes = timeout(1000, far.next())
+            .await
+            .expect("recovery FPS update was not sent")
+            .unwrap()
+            .unwrap();
+        let msg = Message::parse_from_bytes(&bytes).unwrap();
+        assert_eq!(msg.misc().option().custom_fps, 60);
     }
 }
 
