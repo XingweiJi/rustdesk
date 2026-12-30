@@ -455,17 +455,7 @@ jobs:
             cp target/aarch64-apple-darwin/release/liblibrustdesk.dylib target/release/librustdesk.dylib
             cp target/aarch64-apple-darwin/release/service target/release/service
             sed -i -e "s/ONLY_ACTIVE_ARCH = YES;/ONLY_ACTIVE_ARCH = NO;/g" flutter/macos/Runner.xcodeproj/project.pbxproj
-            cat <<'PODFIX' >> flutter/macos/Podfile
-post_install do |installer|
-  installer.pods_project.targets.each do |target|
-    flutter_additional_macos_build_settings(target)
-    target.build_configurations.each do |config|
-      config.build_settings['ARCHS'] = 'arm64'
-      config.build_settings['ONLY_ACTIVE_ARCH'] = 'NO'
-    end
-  end
-end
-PODFIX
+            python3 -c "p='flutter/macos/Podfile'; s=open(p).read(); old='    flutter_additional_macos_build_settings(target)'; new=old+'\n    target.build_configurations.each { |c| c.build_settings[\'ARCHS\']=\'arm64\'; c.build_settings[\'ONLY_ACTIVE_ARCH\']=\'NO\' }'; assert old in s; open(p,'w').write(s.replace(old,new,1))"
             (cd flutter && FLUTTER_XCODE_ARCHS=arm64 FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO flutter build macos --release)
             cp -rf target/aarch64-apple-darwin/release/service flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/
             for bin in               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/RustDesk               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/service               flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/Frameworks/liblibrustdesk.dylib; do
