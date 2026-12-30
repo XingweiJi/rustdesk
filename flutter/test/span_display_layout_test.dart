@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/span_display_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -223,6 +224,107 @@ void main() {
         ),
         isNull,
       );
+    });
+  });
+
+  group('Span toolbar Stack layout regression', () {
+    testWidgets(
+        'keeps toolbar visible with non-zero bounds at Primary monitor top-center when siblings are Offstage',
+        (tester) async {
+      // Simulate 1080p Primary left (0,0,1920x1080) + 2K Secondary right bottom-aligned (1920,-360,2560x1440)
+      // under window DPR 1.25 -> logical window size = 3584 x 1152.
+      final layout = SpanDisplayLayout.build(
+        localMonitors: const [
+          LocalMonitorInfo(
+              physicalRect: Rect.fromLTWH(0, 0, 1920, 1080),
+              isPrimary: true,
+              rank: 0),
+          LocalMonitorInfo(
+              physicalRect: Rect.fromLTWH(1920, -360, 2560, 1440),
+              isPrimary: false,
+              rank: 1),
+        ],
+        remoteDisplays: const [
+          SpanRemoteDisplayInput(
+              displayIndex: 0, x: 0, y: 0, width: 1920, height: 1080),
+          SpanRemoteDisplayInput(
+              displayIndex: 1, x: 1920, y: 0, width: 2048, height: 1152),
+        ],
+        primaryRemoteDisplay: 0,
+        devicePixelRatio: 1.25,
+      )!;
+
+      const toolbarKey = Key('span_toolbar_probe');
+      Widget buildHarness(Rect? primaryRect) {
+        final content = Overlay(
+          initialEntries: [
+            OverlayEntry(
+              builder: (_) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      key: toolbarKey,
+                      width: 220,
+                      height: 24,
+                      child: const ColoredBox(color: Colors.blue),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            width: 3584,
+            height: 1152,
+            child: Stack(
+              children: [
+                const SizedBox.expand(),
+                Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const Offstage(),
+                    Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        primaryRect != null
+                            ? Positioned.fromRect(
+                                rect: primaryRect, child: content)
+                            : Positioned.fill(child: content),
+                      ],
+                    ),
+                    const Offstage(),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      await tester.binding.setSurfaceSize(const Size(3584, 1152));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // 1. Span fullscreen mode: toolbar must be non-zero, centered horizontally on Primary
+      //    (0..1536 -> center 768) and anchored at Primary's visible top edge (y = 288).
+      await tester.pumpWidget(buildHarness(layout.primarySlotLogicalRect));
+      final spanRect = tester.getRect(find.byKey(toolbarKey));
+      expect(spanRect.width, closeTo(220, 0.01));
+      expect(spanRect.height, closeTo(24, 0.01));
+      expect(spanRect.center.dx, closeTo(1536.0 / 2.0, 0.01));
+      expect(spanRect.top, closeTo(288.0, 0.01));
+
+      // 2. Windowed fallback (primaryRect == null): toolbar stays visible at top-center of window.
+      await tester.pumpWidget(buildHarness(null));
+      final winRect = tester.getRect(find.byKey(toolbarKey));
+      expect(winRect.width, closeTo(220, 0.01));
+      expect(winRect.height, closeTo(24, 0.01));
+      expect(winRect.center.dx, closeTo(3584.0 / 2.0, 0.01));
+      expect(winRect.top, closeTo(0.0, 0.01));
     });
   });
 }

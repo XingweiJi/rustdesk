@@ -714,11 +714,10 @@ class _RemotePageState extends State<RemotePage>
       );
 
   Widget buildBody(BuildContext context) {
-    remoteToolbar(BuildContext context, {Rect? containerRect}) => RemoteToolbar(
+    remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
           ffi: _ffi,
           state: widget.toolbarState,
-          containerRect: containerRect,
           onEnterOrLeaveImageSetter: (id, func) {
             _instanceIdOnEnterOrLeaveImage4Toolbar = id;
             _onEnterOrLeaveImage4Toolbar = func;
@@ -764,6 +763,7 @@ class _RemotePageState extends State<RemotePage>
                   inputModel: _ffi.inputModel,
                   child: getBodyForDesktop(context))),
           Stack(
+            fit: StackFit.expand,
             children: [
               _ffi.ffiModel.pi.isSet.isTrue &&
                       _ffi.ffiModel.waitForFirstImage.isTrue
@@ -788,41 +788,36 @@ class _RemotePageState extends State<RemotePage>
               // Use Overlay to enable rebuild every time on menu button click.
               // Hide toolbar when relative mouse mode is active to prevent
               // cursor from escaping to toolbar area.
-              Positioned.fill(
-                child: Obx(() {
-                  if (_ffi.inputModel.relativeMouseMode.value) {
-                    return const Offstage();
-                  }
-                  final isSet = _ffi.ffiModel.pi.isSet.isTrue;
-                  // Touch reactive span observables so toolbar snaps to primary monitor.
-                  stateGlobal.fullscreen.value;
-                  stateGlobal.spanWindowPhysicalFrame.value;
-                  stateGlobal.spanLocalMonitors.length;
-                  CurrentDisplayState.find(widget.id).value;
-                  final dpr = MediaQuery.devicePixelRatioOf(context);
-                  final primaryRect = _ffi.ffiModel
-                      .buildSpanDisplayLayout(devicePixelRatio: dpr)
-                      ?.primarySlotLogicalRect;
-                  final content = isSet
-                      ? Overlay(
-                          key: ValueKey(primaryRect),
-                          initialEntries: [
-                            OverlayEntry(
-                                builder: (ctx) => remoteToolbar(ctx,
-                                    containerRect: primaryRect))
-                          ],
-                        )
-                      : remoteToolbar(context, containerRect: primaryRect);
-                  if (primaryRect != null) {
-                    return Stack(
-                      children: [
-                        Positioned.fromRect(rect: primaryRect, child: content),
-                      ],
-                    );
-                  }
-                  return content;
-                }),
-              ),
+              // Keep this Obx non-positioned inside Stack(fit: StackFit.expand) so
+              // the toolbar Stack never collapses to 0x0 once waitForFirstImage clears.
+              Obx(() {
+                if (_ffi.inputModel.relativeMouseMode.value) {
+                  return const Offstage();
+                }
+                final isSet = _ffi.ffiModel.pi.isSet.isTrue;
+                // Touch reactive span observables so toolbar snaps to primary monitor.
+                stateGlobal.fullscreen.value;
+                stateGlobal.spanWindowPhysicalFrame.value;
+                stateGlobal.spanLocalMonitors.length;
+                CurrentDisplayState.find(widget.id).value;
+                final dpr = MediaQuery.devicePixelRatioOf(context);
+                final primaryRect = _ffi.ffiModel
+                    .buildSpanDisplayLayout(devicePixelRatio: dpr)
+                    ?.primarySlotLogicalRect;
+                final content = isSet
+                    ? Overlay(
+                        initialEntries: [OverlayEntry(builder: remoteToolbar)],
+                      )
+                    : remoteToolbar(context);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    primaryRect != null
+                        ? Positioned.fromRect(rect: primaryRect, child: content)
+                        : Positioned.fill(child: content),
+                  ],
+                );
+              }),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
@@ -1053,6 +1048,7 @@ class _RemotePageState extends State<RemotePage>
             final rightInset = (viewWidth - primaryRect.right + 10)
                 .clamp(10.0, viewWidth > 10 ? viewWidth - 10 : 10.0);
             return Stack(
+              fit: StackFit.expand,
               children: [
                 Positioned(
                   top: primaryRect.top + 10,
@@ -1063,6 +1059,7 @@ class _RemotePageState extends State<RemotePage>
             );
           }
           return Stack(
+            fit: StackFit.expand,
             children: [
               Positioned(
                 top: 10,

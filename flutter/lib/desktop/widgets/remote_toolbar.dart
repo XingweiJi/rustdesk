@@ -441,7 +441,6 @@ class RemoteToolbar extends StatefulWidget {
   final String id;
   final FFI ffi;
   final ToolbarState state;
-  final Rect? containerRect;
   final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
   final Function(int) onEnterOrLeaveImageCleaner;
   final Function(VoidCallback) setRemoteState;
@@ -451,7 +450,6 @@ class RemoteToolbar extends StatefulWidget {
     required this.id,
     required this.ffi,
     required this.state,
-    this.containerRect,
     required this.onEnterOrLeaveImageSetter,
     required this.onEnterOrLeaveImageCleaner,
     required this.setRemoteState,
@@ -793,7 +791,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             isHorizontal: isHorizontal,
             multiEdgeEnabled: _multiEdgeEnabled.value,
             toolbarState: widget.state,
-            containerRect: widget.containerRect,
             setFullscreen: _setFullscreen,
             setMinimize: _minimize,
             borderRadius: borderRadius,
@@ -3330,7 +3327,6 @@ class _DraggableShowHide extends StatefulWidget {
   final bool multiEdgeEnabled;
   final RxBool dragging;
   final ToolbarState toolbarState;
-  final Rect? containerRect;
   final BorderRadius borderRadius;
 
   final Function(bool) setFullscreen;
@@ -3352,7 +3348,6 @@ class _DraggableShowHide extends StatefulWidget {
     required this.multiEdgeEnabled,
     required this.dragging,
     required this.toolbarState,
-    this.containerRect,
     required this.setFullscreen,
     required this.setMinimize,
     required this.borderRadius,
@@ -3428,13 +3423,21 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     return winner;
   }
 
+  Rect? _spanToolbarContainerRect() {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return widget.ffi.ffiModel
+        .buildSpanDisplayLayout(devicePixelRatio: dpr)
+        ?.primarySlotLogicalRect;
+  }
+
   Size _dragParentSize() =>
-      widget.containerRect?.size ??
+      _spanToolbarContainerRect()?.size ??
       MediaQueryData.fromView(View.of(context)).size;
 
-  Offset _dragLocalCursor(Offset cursor) => widget.containerRect != null
-      ? cursor - widget.containerRect!.topLeft
-      : cursor;
+  Offset _dragLocalCursor(Offset cursor) {
+    final rect = _spanToolbarContainerRect();
+    return rect != null ? cursor - rect.topLeft : cursor;
+  }
 
   void _ensureDragGrabOffset(Offset cursor) {
     if (_dragGrabOffset != null) return;
