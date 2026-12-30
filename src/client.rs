@@ -3436,6 +3436,10 @@ impl LoginConfigHandler {
         if view_only || self.get_toggle_option("disable-clipboard") {
             msg.disable_clipboard = BoolOption::Yes.into();
         }
+        let vdisp_spec = self.get_option("rc_vdisp_spec");
+        if !vdisp_spec.is_empty() {
+            msg.virtual_display_spec = vdisp_spec;
+        }
         msg.supported_decoding = MessageField::some(self.get_supported_decoding());
         Some(msg)
     }

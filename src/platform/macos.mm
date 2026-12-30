@@ -1074,3 +1074,319 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         return TurnOffPrivacyModeInternal();
     }
 }
+
+// ============================================================================
+// RemoteControl Native Engine: SACLockScreenImmediate & CGVirtualDisplay
+// ============================================================================
+
+#import <IOKit/pwr_mgt/IOPMLib.h>
+#import <dlfcn.h>
+
+typedef CGError (*RCNativeCGSConfigureDisplayEnabledFn)(CGDisplayConfigRef config, CGDirectDisplayID display, bool enabled);
+typedef void (*RCSACLockScreenImmediateFn)(void);
+
+static RCNativeCGSConfigureDisplayEnabledFn RCNativeLoadConfigureDisplayEnabled(void) {
+    static RCNativeCGSConfigureDisplayEnabledFn fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (RCNativeCGSConfigureDisplayEnabledFn)dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled");
+        if (!fn) {
+            void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+            if (sl) {
+                fn = (RCNativeCGSConfigureDisplayEnabledFn)dlsym(sl, "SLSConfigureDisplayEnabled");
+            }
+        }
+    });
+    return fn;
+}
+
+extern "C" bool MacLockScreenImmediate() {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY);
+    if (!handle) {
+        return false;
+    }
+    RCSACLockScreenImmediateFn fn = (RCSACLockScreenImmediateFn)dlsym(handle, "SACLockScreenImmediate");
+    if (!fn) {
+        dlclose(handle);
+        return false;
+    }
+    fn();
+    dlclose(handle);
+    return true;
+}
+
+@protocol RCNativeCGVirtualDisplayDescriptorProto <NSObject>
+@property (nonatomic) unsigned int vendorID;
+@property (nonatomic) unsigned int productID;
+@property (nonatomic) unsigned int serialNum;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) CGSize sizeInMillimeters;
+@property (nonatomic) unsigned int maxPixelsWide;
+@property (nonatomic) unsigned int maxPixelsHigh;
+@property (nonatomic) CGPoint redPrimary;
+@property (nonatomic) CGPoint greenPrimary;
+@property (nonatomic) CGPoint bluePrimary;
+@property (nonatomic) CGPoint whitePoint;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, copy) void (^terminationHandler)(id, id);
+@end
+
+@protocol RCNativeCGVirtualDisplayModeProto <NSObject>
+- (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(double)refreshRate;
+@end
+
+@protocol RCNativeCGVirtualDisplaySettingsProto <NSObject>
+@property (nonatomic) unsigned int hiDPI;
+@property (nonatomic, copy) NSArray *modes;
+@end
+
+@protocol RCNativeCGVirtualDisplayProto <NSObject>
+@property (nonatomic, readonly) CGDirectDisplayID displayID;
+- (nullable instancetype)initWithDescriptor:(id)descriptor;
+- (BOOL)applySettings:(id)settings;
+@end
+
+struct RCNativeVDispEntry {
+    id<RCNativeCGVirtualDisplayProto> displayObj;
+    CGDirectDisplayID displayID;
+    uint32_t width;
+    uint32_t height;
+    double refreshRate;
+};
+
+static std::mutex g_rcVDispMutex;
+static std::vector<RCNativeVDispEntry> g_rcVDisps;
+static CGDirectDisplayID g_rcDisconnectedBuiltIn = kCGNullDirectDisplay;
+
+static void RCNativeWakeDisplay(void) {
+    static IOPMAssertionID sWakeAssertionID = kIOPMNullAssertionID;
+    IOPMAssertionDeclareUserActivity(
+        CFSTR("RemoteControl native virtual display configuration"),
+        kIOPMUserActiveLocal,
+        &sWakeAssertionID
+    );
+}
+
+static bool RCNativeSetDisplayEnabled(CGDirectDisplayID displayID, bool enabled) {
+    RCNativeCGSConfigureDisplayEnabledFn fn = RCNativeLoadConfigureDisplayEnabled();
+    if (!fn || displayID == kCGNullDirectDisplay) {
+        return false;
+    }
+    CGDisplayConfigRef cfg = NULL;
+    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess || !cfg) {
+        return false;
+    }
+    if (fn(cfg, displayID, enabled) != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(cfg);
+        return false;
+    }
+    return CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess;
+}
+
+static CGDirectDisplayID RCNativeFindBuiltInDisplay(void) {
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) {
+        return kCGNullDirectDisplay;
+    }
+    std::vector<CGDirectDisplayID> list(count);
+    if (CGGetOnlineDisplayList(count, list.data(), &count) != kCGErrorSuccess) {
+        return kCGNullDirectDisplay;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (CGDisplayIsBuiltin(list[i])) {
+            return list[i];
+        }
+    }
+    return kCGNullDirectDisplay;
+}
+
+static void RCNativeRunOnMainSync(void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+extern "C" bool MacVirtualDisplayIsSupported() {
+    return NSClassFromString(@"CGVirtualDisplayDescriptor") != nil
+        && NSClassFromString(@"CGVirtualDisplayMode") != nil
+        && NSClassFromString(@"CGVirtualDisplaySettings") != nil
+        && NSClassFromString(@"CGVirtualDisplay") != nil;
+}
+
+extern "C" bool MacVirtualDisplayIsDisconnectSupported() {
+    return RCNativeLoadConfigureDisplayEnabled() != NULL;
+}
+
+extern "C" uint32_t MacVirtualDisplayActiveCount() {
+    std::lock_guard<std::mutex> lock(g_rcVDispMutex);
+    return (uint32_t)g_rcVDisps.size();
+}
+
+extern "C" bool MacVirtualDisplayTeardown() {
+    std::lock_guard<std::mutex> lock(g_rcVDispMutex);
+    bool hadAny = !g_rcVDisps.empty() || g_rcDisconnectedBuiltIn != kCGNullDirectDisplay;
+    if (!hadAny) {
+        return true;
+    }
+    RCNativeWakeDisplay();
+    if (g_rcDisconnectedBuiltIn != kCGNullDirectDisplay) {
+        RCNativeSetDisplayEnabled(g_rcDisconnectedBuiltIn, true);
+        g_rcDisconnectedBuiltIn = kCGNullDirectDisplay;
+    }
+    RCNativeRunOnMainSync(^{
+        @autoreleasepool {
+            g_rcVDisps.clear();
+        }
+    });
+    return true;
+}
+
+extern "C" bool MacVirtualDisplayApply(
+    const uint32_t *widths,
+    const uint32_t *heights,
+    const uint32_t *refresh_rates,
+    uint32_t count,
+    bool disconnect_builtin,
+    bool hidpi
+) {
+    if (!MacVirtualDisplayIsSupported() || !widths || !heights || !refresh_rates || count == 0) {
+        return false;
+    }
+    if (count > 2) {
+        count = 2;
+    }
+    std::lock_guard<std::mutex> lock(g_rcVDispMutex);
+    RCNativeWakeDisplay();
+
+    // Check if existing topology already matches exactly.
+    if (g_rcVDisps.size() == count) {
+        bool same = true;
+        for (uint32_t i = 0; i < count; i++) {
+            double hz = (refresh_rates[i] >= 24 && refresh_rates[i] <= 240) ? (double)refresh_rates[i] : 60.0;
+            if (g_rcVDisps[i].width != widths[i] || g_rcVDisps[i].height != heights[i] || std::abs(g_rcVDisps[i].refreshRate - hz) > 0.5) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return true;
+        }
+    }
+
+    // Re-enable built-in first if rebuilding.
+    if (g_rcDisconnectedBuiltIn != kCGNullDirectDisplay) {
+        RCNativeSetDisplayEnabled(g_rcDisconnectedBuiltIn, true);
+        g_rcDisconnectedBuiltIn = kCGNullDirectDisplay;
+    }
+
+    static const uint32_t kCatalog[][2] = {
+        {5120, 2880}, {3840, 2160}, {2560, 1600}, {2560, 1440},
+        {1920, 1200}, {1920, 1080}, {1680, 1050}, {1600, 900},
+        {1440, 900}, {1366, 768}, {1280, 800}, {1280, 720}
+    };
+
+    __block bool ok = false;
+    RCNativeRunOnMainSync(^{
+        @autoreleasepool {
+            g_rcVDisps.clear();
+            Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
+            Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
+            Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
+            Class displayCls = NSClassFromString(@"CGVirtualDisplay");
+            if (!descCls || !modeCls || !settingsCls || !displayCls) {
+                return;
+            }
+
+            std::vector<RCNativeVDispEntry> created;
+            for (uint32_t i = 0; i < count; i++) {
+                uint32_t reqW = widths[i];
+                uint32_t reqH = heights[i];
+                double hz = (refresh_rates[i] >= 24 && refresh_rates[i] <= 240) ? (double)refresh_rates[i] : 60.0;
+                uint32_t maxW = std::max(reqW, 5120u);
+                uint32_t maxH = std::max(reqH, 2880u);
+                if (hidpi) {
+                    maxW = std::min(maxW * 2u, 7680u);
+                    maxH = std::min(maxH * 2u, 4320u);
+                }
+
+                id<RCNativeCGVirtualDisplayDescriptorProto> desc = [[descCls alloc] init];
+                desc.name = [NSString stringWithFormat:@"RemoteControl Display %u", i + 1];
+                desc.vendorID = 0x1E6D;
+                desc.productID = 0x5B11;
+                desc.serialNum = 0x52430001u + i;
+                desc.sizeInMillimeters = CGSizeMake(597.0, 336.0);
+                desc.maxPixelsWide = maxW;
+                desc.maxPixelsHigh = maxH;
+                desc.redPrimary = CGPointMake(0.6400, 0.3300);
+                desc.greenPrimary = CGPointMake(0.3000, 0.6000);
+                desc.bluePrimary = CGPointMake(0.1500, 0.0600);
+                desc.whitePoint = CGPointMake(0.3127, 0.3290);
+                desc.queue = dispatch_get_main_queue();
+
+                id<RCNativeCGVirtualDisplayProto> display = [[displayCls alloc] initWithDescriptor:desc];
+                if (!display || display.displayID == kCGNullDirectDisplay) {
+                    created.clear();
+                    return;
+                }
+
+                NSMutableArray *modes = [NSMutableArray array];
+                id<RCNativeCGVirtualDisplayModeProto> primaryMode =
+                    [[modeCls alloc] initWithWidth:reqW height:reqH refreshRate:hz];
+                if (primaryMode) {
+                    [modes addObject:primaryMode];
+                }
+                for (size_t k = 0; k < sizeof(kCatalog) / sizeof(kCatalog[0]); k++) {
+                    if (kCatalog[k][0] == reqW && kCatalog[k][1] == reqH) continue;
+                    id<RCNativeCGVirtualDisplayModeProto> m =
+                        [[modeCls alloc] initWithWidth:kCatalog[k][0] height:kCatalog[k][1] refreshRate:hz];
+                    if (m) [modes addObject:m];
+                }
+
+                id<RCNativeCGVirtualDisplaySettingsProto> settings = [[settingsCls alloc] init];
+                settings.hiDPI = hidpi ? 1u : 0u;
+                settings.modes = modes;
+                if (![display applySettings:settings] && std::abs(hz - 60.0) > 0.5) {
+                    // Fallback to 60Hz if WindowServer rejects high refresh rate on older macOS.
+                    NSMutableArray *fallbackModes = [NSMutableArray array];
+                    id<RCNativeCGVirtualDisplayModeProto> m0 =
+                        [[modeCls alloc] initWithWidth:reqW height:reqH refreshRate:60.0];
+                    if (m0) [fallbackModes addObject:m0];
+                    settings.modes = fallbackModes;
+                    if (![display applySettings:settings]) {
+                        created.clear();
+                        return;
+                    }
+                    hz = 60.0;
+                }
+
+                created.push_back(RCNativeVDispEntry{display, display.displayID, reqW, reqH, hz});
+            }
+
+            // Arrange virtual displays side-by-side starting at origin (0, 0).
+            CGDisplayConfigRef cfg = NULL;
+            if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
+                int32_t offsetX = 0;
+                for (auto &entry : created) {
+                    CGConfigureDisplayOrigin(cfg, entry.displayID, offsetX, 0);
+                    offsetX += (int32_t)entry.width;
+                }
+                CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+            }
+
+            g_rcVDisps = std::move(created);
+            ok = !g_rcVDisps.empty();
+        }
+    });
+
+    if (ok && disconnect_builtin) {
+        CGDirectDisplayID builtIn = RCNativeFindBuiltInDisplay();
+        if (builtIn != kCGNullDirectDisplay) {
+            if (RCNativeSetDisplayEnabled(builtIn, false)) {
+                g_rcDisconnectedBuiltIn = builtIn;
+            }
+        }
+    }
+    return ok;
+}

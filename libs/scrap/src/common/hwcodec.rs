@@ -40,7 +40,12 @@ crate::generate_call_macro!(call_yuv, false);
 lazy_static::lazy_static! {
     static ref CONFIG: std::sync::Arc<std::sync::Mutex<Option<HwCodecConfig>>> = Default::default();
     static ref CONFIG_SET_BY_IPC: std::sync::Arc<std::sync::Mutex<bool>> = Default::default();
+    static ref RAM_ENCODE_BACKUP: std::sync::Arc<std::sync::Mutex<Vec<CodecInfo>>> = Default::default();
+    static ref RAM_ENCODE_RETRY_AFTER: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>> = Default::default();
 }
+
+#[cfg(not(target_os = "android"))]
+const HW_RAM_ENCODE_COOLDOWN_SECS: u64 = 10;
 
 #[derive(Debug, Clone)]
 pub struct HwRamEncoderConfig {
@@ -534,8 +539,51 @@ impl HwCodecConfig {
             },
             "_hwcodec",
         );
+        *RAM_ENCODE_BACKUP.lock().unwrap() = config.ram_encode.clone();
+        *RAM_ENCODE_RETRY_AFTER.lock().unwrap() = None;
         *CONFIG.lock().unwrap() = Some(config);
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn restore_ram_encode_if_ready(now: std::time::Instant) -> bool {
+        let should_restore = {
+            let retry_after = RAM_ENCODE_RETRY_AFTER.lock().unwrap();
+            match *retry_after {
+                Some(deadline) => now >= deadline,
+                None => false,
+            }
+        };
+        if !should_restore {
+            return false;
+        }
+        Self::restore_ram_encode_now()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn restore_ram_encode_now() -> bool {
+        let backup = RAM_ENCODE_BACKUP.lock().unwrap().clone();
+        if backup.is_empty() {
+            return false;
+        }
+        let mut cfg_guard = CONFIG.lock().unwrap();
+        let restored = if let Some(c) = cfg_guard.as_mut() {
+            if c.ram_encode.is_empty() {
+                c.ram_encode = backup;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        drop(cfg_guard);
+        if restored {
+            *RAM_ENCODE_RETRY_AFTER.lock().unwrap() = None;
+            log::info!("restored hwcodec ram_encode configuration after transient failure");
+            crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
+        }
+        restored
     }
 
     pub fn get() -> HwCodecConfig {
@@ -606,6 +654,7 @@ impl HwCodecConfig {
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
+            Self::restore_ram_encode_if_ready(std::time::Instant::now());
             let config = CONFIG.lock().unwrap().clone();
             match config {
                 Some(c) => c,
@@ -616,6 +665,7 @@ impl HwCodecConfig {
                     let new_signature = hwcodec::common::get_gpu_signature();
                     if c.signature == new_signature {
                         log::debug!("load cached hwcodec config: {c:?}");
+                        *RAM_ENCODE_BACKUP.lock().unwrap() = c.ram_encode.clone();
                         *CONFIG.lock().unwrap() = Some(c.clone());
                         c
                     } else {
@@ -671,7 +721,14 @@ impl HwCodecConfig {
                     }
                 } else {
                     if encode {
+                        if !c.ram_encode.is_empty() {
+                            *RAM_ENCODE_BACKUP.lock().unwrap() = c.ram_encode.clone();
+                        }
                         c.ram_encode = vec![];
+                        *RAM_ENCODE_RETRY_AFTER.lock().unwrap() = Some(
+                            std::time::Instant::now()
+                                + std::time::Duration::from_secs(HW_RAM_ENCODE_COOLDOWN_SECS),
+                        );
                     } else {
                         c.ram_decode = vec![];
                     }
@@ -765,4 +822,53 @@ pub fn start_check_process() {
     ONCE.call_once(|| {
         std::thread::spawn(f);
     });
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod hwcodec_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn transient_clear_preserves_backup_and_restores_after_cooldown() {
+        let sample_encoder = CodecInfo {
+            name: "hevc_videotoolbox".to_owned(),
+            mc_name: None,
+            format: DataFormat::H265,
+            hwdevice: hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
+            priority: 1,
+        };
+        let initial = HwCodecConfig {
+            signature: 42,
+            ram_encode: vec![sample_encoder.clone()],
+            ram_decode: vec![],
+            #[cfg(feature = "vram")]
+            vram_encode: vec![],
+            #[cfg(feature = "vram")]
+            vram_decode: vec![],
+        };
+        *RAM_ENCODE_BACKUP.lock().unwrap() = initial.ram_encode.clone();
+        *RAM_ENCODE_RETRY_AFTER.lock().unwrap() = None;
+        *CONFIG.lock().unwrap() = Some(initial);
+
+        HwCodecConfig::clear(false, true);
+        assert!(CONFIG.lock().unwrap().as_ref().unwrap().ram_encode.is_empty());
+        assert_eq!(RAM_ENCODE_BACKUP.lock().unwrap().len(), 1);
+
+        // Before cooldown expires, restore_ram_encode_if_ready must keep fallback active.
+        assert!(!HwCodecConfig::restore_ram_encode_if_ready(std::time::Instant::now()));
+        assert!(CONFIG.lock().unwrap().as_ref().unwrap().ram_encode.is_empty());
+
+        // After cooldown expires, ram_encode is automatically restored.
+        let future = std::time::Instant::now()
+            + std::time::Duration::from_secs(HW_RAM_ENCODE_COOLDOWN_SECS + 1);
+        assert!(HwCodecConfig::restore_ram_encode_if_ready(future));
+        let restored = &CONFIG.lock().unwrap().as_ref().unwrap().ram_encode;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].name, "hevc_videotoolbox");
+
+        // Immediate restore on fresh session also works right after clear.
+        HwCodecConfig::clear(false, true);
+        assert!(HwCodecConfig::restore_ram_encode_now());
+        assert_eq!(CONFIG.lock().unwrap().as_ref().unwrap().ram_encode.len(), 1);
+    }
 }

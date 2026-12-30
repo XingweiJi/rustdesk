@@ -1,0 +1,326 @@
+name: Build RemoteControl Native Core (Flutter-Free librustdesk)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. native-1.5.5-rc.1)"
+        required: true
+        default: "native-1.5.5-rc.1"
+        type: string
+      platforms:
+        description: "Platforms to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - macos-arm64
+          - macos-x64
+  push:
+    tags:
+      - "native-1.5.5-rc.*"
+
+permissions:
+  contents: write
+
+env:
+  RUST_VERSION: "1.75"
+  MAC_RUST_VERSION: "1.81"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.5"
+
+jobs:
+  meta:
+    name: Resolve Release Tag
+    runs-on: ubuntu-22.04
+    outputs:
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+      run_windows: ${{ steps.tag.outputs.run_windows }}
+      run_macos_arm64: ${{ steps.tag.outputs.run_macos_arm64 }}
+      run_macos_x64: ${{ steps.tag.outputs.run_macos_x64 }}
+    steps:
+      - id: tag
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            PLAT="all"
+          else
+            echo "tag_name=${{ github.event.inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+            PLAT="${{ github.event.inputs.platforms || 'all' }}"
+          fi
+          [[ "$PLAT" == "all" || "$PLAT" == "windows" ]] && echo "run_windows=true" >> "$GITHUB_OUTPUT" || echo "run_windows=false" >> "$GITHUB_OUTPUT"
+          [[ "$PLAT" == "all" || "$PLAT" == "macos" || "$PLAT" == "macos-arm64" ]] && echo "run_macos_arm64=true" >> "$GITHUB_OUTPUT" || echo "run_macos_arm64=false" >> "$GITHUB_OUTPUT"
+          [[ "$PLAT" == "all" || "$PLAT" == "macos" || "$PLAT" == "macos-x64" ]] && echo "run_macos_x64=true" >> "$GITHUB_OUTPUT" || echo "run_macos_x64=false" >> "$GITHUB_OUTPUT"
+
+  build-RustDeskTempTopMostWindow:
+    needs: [meta]
+    if: needs.meta.outputs.run_windows == 'true'
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  build-windows-x64:
+    name: Windows x64 Native Core (librustdesk.dll)
+    needs: [meta, build-RustDeskTempTopMostWindow]
+    if: needs.meta.outputs.run_windows == 'true'
+    runs-on: windows-2022
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup vcpkg with binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: |
+          $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Save vcpkg binary cache
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Build Flutter-free librustdesk.dll and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEATURES="native,hwcodec,vram,use_dasp"
+          cargo build --locked --release --lib --features "$FEATURES"
+          cargo test --locked --release --lib native_bridge --features "$FEATURES"
+          cargo test --locked --release --lib native_input --features "$FEATURES"
+          cargo test --locked --release --lib native_ffi --features "$FEATURES"
+          cargo test --locked --release --lib single_session_evicts_only_previous_remote_desktop_connections --features "$FEATURES"
+
+      - name: Download RustDeskTempTopMostWindow artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: topmostwindow-artifacts-x64
+          path: "./stage-win"
+
+      - name: Package Windows native core bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ./stage-win, ./dist | Out-Null
+          Copy-Item ./target/release/librustdesk.dll ./stage-win/librustdesk.dll
+          Copy-Item ./include/rc_engine.h ./stage-win/rc_engine.h
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip SHA-256 mismatch' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath ./stage-win
+          Remove-Item -Path ./stage-win/usbmmidd_v2/Win32 -Recurse -ErrorAction SilentlyContinue
+          Remove-Item -Path ./stage-win/usbmmidd_v2/deviceinstaller64.exe, ./stage-win/usbmmidd_v2/deviceinstaller.exe, ./stage-win/usbmmidd_v2/usbmmidd.bat -ErrorAction SilentlyContinue
+          Compress-Archive -Path ./stage-win/* -DestinationPath ./dist/librustdesk-windows-x86_64.zip -Force
+          Get-FileHash ./dist/librustdesk-windows-x86_64.zip -Algorithm SHA256
+
+      - name: Upload Windows native core artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-core-windows-x86_64
+          path: ./dist/librustdesk-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS ${{ matrix.job.arch }} Native Core (liblibrustdesk.dylib)
+    needs: [meta]
+    if: needs.meta.outputs.run_macos_arm64 == 'true' || needs.meta.outputs.run_macos_x64 == 'true'
+    runs-on: ${{ matrix.job.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - { target: x86_64-apple-darwin, os: macos-26-intel, extra-features: "", arch: x86_64, vcpkg-triplet: x64-osx }
+          - { target: aarch64-apple-darwin, os: macos-26-intel, extra-features: ",screencapturekit", arch: aarch64, vcpkg-triplet: arm64-osx }
+    steps:
+      - name: Skip unselected macOS architecture
+        id: guard
+        run: |
+          if [[ "${{ matrix.job.arch }}" == "aarch64" && "${{ needs.meta.outputs.run_macos_arm64 }}" != "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ needs.meta.outputs.run_macos_x64 }}" != "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Export GitHub Actions cache environment variables
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install build runtime
+        if: steps.guard.outputs.run == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          command -v pkg-config >/dev/null || brew install pkg-config
+          XCODE_LIBCLANG="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          [[ -f "$XCODE_LIBCLANG/libclang.dylib" ]] && echo "LIBCLANG_PATH=$XCODE_LIBCLANG" >> "$GITHUB_ENV"
+
+      - name: Install NASM 2.16.03
+        if: steps.guard.outputs.run == 'true'
+        run: |
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+
+      - name: Install Rust toolchain
+        if: steps.guard.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+
+      - name: Setup vcpkg with binary cache
+        if: steps.guard.outputs.run == 'true'
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Restore vcpkg binary cache
+        if: steps.guard.outputs.run == 'true'
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
+
+      - name: Install vcpkg dependencies
+        if: steps.guard.outputs.run == 'true'
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          $VCPKG_ROOT/vcpkg install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Save vcpkg binary cache
+        if: steps.guard.outputs.run == 'true'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
+      - name: Build Flutter-free liblibrustdesk.dylib and service helper
+        if: steps.guard.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          FEATURES="native,hwcodec,unix-file-copy-paste,use_dasp${{ matrix.job.extra-features }}"
+          export MACOSX_DEPLOYMENT_TARGET=12.3
+          export VCPKGRS_TRIPLET="${{ matrix.job.vcpkg-triplet }}"
+          export VCPKG_TARGET_TRIPLET="${{ matrix.job.vcpkg-triplet }}"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=${{ matrix.job.arch }}-apple-macos12.3 -isysroot ${SDKROOT}"
+          cargo build --locked --target "${{ matrix.job.target }}" --features "$FEATURES" --release --lib --bin service
+
+          HOST_ARCH="$(uname -m)"
+          if [[ ("${{ matrix.job.arch }}" == "aarch64" && "$HOST_ARCH" == "arm64") || ("${{ matrix.job.arch }}" == "x86_64" && "$HOST_ARCH" == "x86_64") ]]; then
+            cargo test --locked --release --lib native_bridge --target "${{ matrix.job.target }}" --features "$FEATURES"
+            cargo test --locked --release --lib native_input --target "${{ matrix.job.target }}" --features "$FEATURES"
+            cargo test --locked --release --lib native_ffi --target "${{ matrix.job.target }}" --features "$FEATURES"
+            cargo test --locked --release --lib parse_virtual_display_spec --target "${{ matrix.job.target }}" --features "$FEATURES"
+            cargo test --locked --release --lib display_mode_selection_tests --target "${{ matrix.job.target }}" --features "$FEATURES"
+          else
+            cargo test --locked --release --lib --no-run --target "${{ matrix.job.target }}" --features "$FEATURES"
+          fi
+
+          mkdir -p stage-mac dist
+          cp "target/${{ matrix.job.target }}/release/liblibrustdesk.dylib" stage-mac/liblibrustdesk.dylib
+          install_name_tool -id "@rpath/liblibrustdesk.dylib" stage-mac/liblibrustdesk.dylib
+          cp "target/${{ matrix.job.target }}/release/service" stage-mac/service
+          cp include/rc_engine.h stage-mac/rc_engine.h
+          tar -czf "dist/librustdesk-macos-${{ matrix.job.arch }}.tar.gz" -C stage-mac .
+          shasum -a 256 "dist/librustdesk-macos-${{ matrix.job.arch }}.tar.gz"
+
+      - name: Upload macOS native core artifact
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-core-macos-${{ matrix.job.arch }}
+          path: dist/librustdesk-macos-${{ matrix.job.arch }}.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Native Core Release
+    needs: [meta, build-windows-x64, build-macos]
+    if: always() && needs.meta.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download native core artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: native-core-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum librustdesk-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.meta.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" -R "$GITHUB_REPOSITORY" release-assets/* --clobber
+          else
+            gh release create "$TAG_NAME" -R "$GITHUB_REPOSITORY" release-assets/* \
+              --title "RemoteControl Native Core (${TAG_NAME})" \
+              --notes "Flutter-free pure-Rust librustdesk C-ABI core for unified native RemoteControl macOS & Windows apps."
+          fi

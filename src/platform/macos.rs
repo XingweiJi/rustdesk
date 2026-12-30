@@ -390,11 +390,12 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
 
 fn correct_app_name(s: &str) -> String {
     let mut s = s.to_owned();
+    let bundle_app = crate::get_bundle_app_name();
     if let Some(bundleid) = get_bundle_id() {
         s = s.replace("com.carriez.rustdesk", &bundleid);
     }
-    s = s.replace("rustdesk", &crate::get_app_name().to_lowercase());
-    s = s.replace("RustDesk", &crate::get_app_name());
+    s = s.replace("rustdesk", &bundle_app.to_lowercase());
+    s = s.replace("RustDesk", &bundle_app);
     s
 }
 
@@ -421,13 +422,14 @@ fn write_plist_atomically(path: &str, body: &str) -> ResultType<()> {
 }
 
 pub fn write_plists() -> ResultType<()> {
+    let bundle_app = crate::get_bundle_app_name();
     let daemon_plist_path = format!(
         "/Library/LaunchDaemons/com.carriez.{}_service.plist",
-        crate::get_app_name()
+        bundle_app
     );
     let agent_plist_path = format!(
         "/Library/LaunchAgents/com.carriez.{}_server.plist",
-        crate::get_app_name()
+        bundle_app
     );
     let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
         bail!("daemon.plist not found in embedded resources");
@@ -492,7 +494,7 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
                     if show_new_window {
                         std::process::Command::new("open")
                             .arg("-n")
-                            .arg(&format!("/Applications/{}.app", crate::get_app_name()))
+                            .arg(&format!("/Applications/{}.app", crate::get_bundle_app_name()))
                             .spawn()
                             .ok();
                         // leave open a little time
@@ -871,12 +873,174 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
 }
 
 pub fn lock_screen() {
+    extern "C" {
+        fn MacLockScreenImmediate() -> bool;
+    }
+    if unsafe { MacLockScreenImmediate() } {
+        return;
+    }
+    if std::process::Command::new("/usr/bin/pmset")
+        .arg("displaysleepnow")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return;
+    }
     std::process::Command::new(
         "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession",
     )
     .arg("-suspend")
     .output()
     .ok();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualDisplaySpecItem {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+}
+
+/// Parses a compact resolution spec such as `"1920x1080@120,2560x1440@60"` into up to 2 displays.
+pub fn parse_virtual_display_spec(spec: &str) -> Vec<VirtualDisplaySpecItem> {
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (dim_part, hz_part) = match trimmed.split_once('@') {
+            Some((d, h)) => (d.trim(), Some(h.trim())),
+            None => (trimmed, None),
+        };
+        let Some((w_str, h_str)) = dim_part.split_once('x').or_else(|| dim_part.split_once('X'))
+        else {
+            continue;
+        };
+        let (Ok(w), Ok(h)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) else {
+            continue;
+        };
+        if !(640..=7680).contains(&w) || !(480..=4320).contains(&h) {
+            continue;
+        }
+        let hz = hz_part
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&v| (24..=240).contains(&v))
+            .unwrap_or(60);
+        out.push(VirtualDisplaySpecItem {
+            width: w,
+            height: h,
+            refresh_rate: hz,
+        });
+        if out.len() >= 2 {
+            break;
+        }
+    }
+    out
+}
+
+static VDISP_RESTORE_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+extern "C" {
+    fn MacVirtualDisplayIsSupported() -> bool;
+    fn MacVirtualDisplayApply(
+        widths: *const u32,
+        heights: *const u32,
+        refresh_rates: *const u32,
+        count: u32,
+        disconnect_builtin: bool,
+        hidpi: bool,
+    ) -> bool;
+    fn MacVirtualDisplayTeardown() -> bool;
+    fn MacVirtualDisplayActiveCount() -> u32;
+}
+
+pub fn is_virtual_display_supported() -> bool {
+    unsafe { MacVirtualDisplayIsSupported() }
+}
+
+pub fn virtual_display_active_count() -> u32 {
+    unsafe { MacVirtualDisplayActiveCount() }
+}
+
+pub fn cancel_pending_virtual_display_restore() {
+    VDISP_RESTORE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn apply_virtual_display_spec_direct(
+    spec: &str,
+    disconnect_builtin: bool,
+    hidpi: bool,
+) -> bool {
+    cancel_pending_virtual_display_restore();
+    let items = parse_virtual_display_spec(spec);
+    if items.is_empty() {
+        return false;
+    }
+    let widths: Vec<u32> = items.iter().map(|i| i.width).collect();
+    let heights: Vec<u32> = items.iter().map(|i| i.height).collect();
+    let rates: Vec<u32> = items.iter().map(|i| i.refresh_rate).collect();
+    let ok = unsafe {
+        MacVirtualDisplayApply(
+            widths.as_ptr(),
+            heights.as_ptr(),
+            rates.as_ptr(),
+            items.len() as u32,
+            disconnect_builtin,
+            hidpi,
+        )
+    };
+    if ok {
+        // Give WindowServer a brief settle window so display_service queries the fresh topology.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    ok
+}
+
+pub fn apply_incoming_virtual_display_spec(spec: &str) -> bool {
+    let auto_sync = hbb_common::config::Config::get_option("auto-sync-incoming-displays");
+    if auto_sync == "N" {
+        return false;
+    }
+    let disconnect_builtin =
+        hbb_common::config::Config::get_option("vdisp-disconnect-builtin") != "N";
+    let hidpi = hbb_common::config::Config::get_option("vdisp-hidpi") == "Y";
+    apply_virtual_display_spec_direct(spec, disconnect_builtin, hidpi)
+}
+
+pub fn teardown_virtual_displays_direct() -> bool {
+    cancel_pending_virtual_display_restore();
+    unsafe { MacVirtualDisplayTeardown() }
+}
+
+/// Restores native MacBook display after a short grace period (cancels if a new remote
+/// session reconnects) and optionally locks the host screen via `SACLockScreenImmediate`.
+pub fn schedule_virtual_display_restore_and_optional_lock(lock_after_restore: bool) {
+    let auto_restore = hbb_common::config::Config::get_option("vdisp-auto-restore") != "N";
+    let has_vdisp = auto_restore && virtual_display_active_count() > 0;
+    if !has_vdisp && !lock_after_restore {
+        return;
+    }
+    let gen = VDISP_RESTORE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if VDISP_RESTORE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != gen {
+            return;
+        }
+        if has_vdisp {
+            let _ = unsafe { MacVirtualDisplayTeardown() };
+            #[cfg(feature = "hwcodec")]
+            scrap::hwcodec::HwCodecConfig::restore_ram_encode_now();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if lock_after_restore
+            && VDISP_RESTORE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) == gen
+        {
+            lock_screen();
+        }
+    });
 }
 
 /// Starts the macOS system service IPC listener and the background
@@ -961,7 +1125,7 @@ pub fn is_installed() -> bool {
         return p
             .to_str()
             .unwrap_or_default()
-            .starts_with(&format!("/Applications/{}.app", crate::get_app_name()));
+            .starts_with(&format!("/Applications/{}.app", crate::get_bundle_app_name()));
     }
     false
 }
@@ -2409,5 +2573,30 @@ mod display_mode_selection_tests {
         // When only non-GUI modes exist for target resolution, no candidate is returned.
         let non_gui_only = [mode(1920, 1080, 120.0, 32, DISPLAY_MODE_VALID_FLAG, false, false)];
         assert!(rank(&non_gui_only, 1920, 1080, 120.0, 32, true).is_empty());
+    }
+
+    #[test]
+    fn parse_virtual_display_spec_validates_and_caps_at_two_displays() {
+        let parsed = super::parse_virtual_display_spec("1920x1080@120, 2560X1440, 3840x2160@60");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0],
+            super::VirtualDisplaySpecItem {
+                width: 1920,
+                height: 1080,
+                refresh_rate: 120,
+            }
+        );
+        assert_eq!(
+            parsed[1],
+            super::VirtualDisplaySpecItem {
+                width: 2560,
+                height: 1440,
+                refresh_rate: 60,
+            }
+        );
+        assert!(super::parse_virtual_display_spec("invalid, 100x100@60").is_empty());
+        let fallback_hz = super::parse_virtual_display_spec("1920x1080@999");
+        assert_eq!(fallback_hz[0].refresh_rate, 60);
     }
 }

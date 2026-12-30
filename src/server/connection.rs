@@ -2263,6 +2263,21 @@ impl Connection<'_> {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else {
+            #[cfg(target_os = "macos")]
+            {
+                let vdisp_spec = self
+                    .options_in_login
+                    .as_ref()
+                    .map(|o| o.virtual_display_spec.clone())
+                    .unwrap_or_default();
+                if !vdisp_spec.is_empty() {
+                    crate::platform::macos::apply_incoming_virtual_display_spec(&vdisp_spec);
+                } else {
+                    crate::platform::macos::cancel_pending_virtual_display_restore();
+                }
+            }
+            #[cfg(feature = "hwcodec")]
+            scrap::hwcodec::HwCodecConfig::restore_ram_encode_now();
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
@@ -5576,6 +5591,22 @@ impl Connection<'_> {
             privacy_mode::macos::turn_off_before_lock(self.inner.id());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let is_remote_conn = self.authed_conn_type() == Some(AuthConnType::Remote);
+            let conn_id = self.inner.id();
+            let another_remote_active = AUTHED_CONNS.lock().unwrap().iter().any(|c| {
+                c.conn_id != conn_id && c.conn_type == AuthConnType::Remote
+            });
+            if is_remote_conn && !another_remote_active {
+                let host_auto_lock = lock
+                    && hbb_common::config::Config::get_option("auto-lock-on-incoming-disconnect")
+                        == "Y";
+                crate::platform::macos::schedule_virtual_display_restore_and_optional_lock(
+                    host_auto_lock,
+                );
+            }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let data = if self.chat_unanswered || self.file_transferred && cfg!(feature = "flutter") {

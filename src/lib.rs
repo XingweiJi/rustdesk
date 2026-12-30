@@ -35,12 +35,21 @@ pub(crate) mod update_hash;
 mod manual_update;
 mod version;
 pub use version::*;
-#[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+#[cfg(all(
+    any(target_os = "android", target_os = "ios", feature = "flutter"),
+    not(feature = "native")
+))]
 mod bridge_generated;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
 pub mod flutter;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
 pub mod flutter_ffi;
+#[cfg(feature = "native")]
+pub mod native_bridge;
+#[cfg(feature = "native")]
+pub mod native_ffi;
+#[cfg(feature = "native")]
+pub mod native_input;
 use common::*;
 mod auth_2fa;
 mod trusted_devices;

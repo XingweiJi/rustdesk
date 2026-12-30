@@ -237,6 +237,8 @@ pub unsafe extern "C" fn get_rustdesk_app_name(buffer: *mut u16, length: i32) ->
 #[derive(Default)]
 struct SessionHandler {
     event_stream: Option<StreamSink<EventToUI>>,
+    #[cfg(feature = "native")]
+    native_connected: bool,
     // displays of current session.
     // We need this variable to check if the display is in use before pushing rgba to flutter.
     displays: Vec<usize>,
@@ -617,6 +619,10 @@ impl FlutterHandler {
                 if let Some(stream) = &session.event_stream {
                     stream.add(EventToUI::Event(out.clone()));
                 }
+                #[cfg(feature = "native")]
+                if session.native_connected {
+                    crate::native_bridge::emit_session_event(sid, &out);
+                }
             }
         }
     }
@@ -626,6 +632,10 @@ impl FlutterHandler {
         // No need to remove the display handler, because it will be removed when the connection is closed.
         if let Some(session) = self.session_handlers.write().unwrap().get_mut(&session_id) {
             try_send_close_event(&session.event_stream);
+            #[cfg(feature = "native")]
+            if session.native_connected {
+                crate::native_bridge::emit_session_event(&session_id, r#"{"name":"close"}"#);
+            }
         }
     }
 
@@ -674,7 +684,7 @@ impl InvokeUiSession for FlutterHandler {
     // On the event stream, so that it keeps its order with the cursor_id events around it.
     fn set_cursor_data(&self, cd: CursorData) {
         let colors = cd.colors.to_vec();
-        for session in self.session_handlers.read().unwrap().values() {
+        for (sid, session) in self.session_handlers.read().unwrap().iter() {
             if let Some(stream) = &session.event_stream {
                 stream.add(EventToUI::Cursor {
                     id: cd.id.to_string(),
@@ -684,6 +694,18 @@ impl InvokeUiSession for FlutterHandler {
                     height: cd.height,
                     colors: colors.clone(),
                 });
+            }
+            #[cfg(feature = "native")]
+            if session.native_connected {
+                crate::native_bridge::emit_cursor(
+                    sid,
+                    cd.id,
+                    cd.hotx,
+                    cd.hoty,
+                    cd.width,
+                    cd.height,
+                    &colors,
+                );
             }
         }
     }
@@ -869,6 +891,24 @@ impl InvokeUiSession for FlutterHandler {
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+        #[cfg(feature = "native")]
+        {
+            for (sid, session) in self.session_handlers.read().unwrap().iter() {
+                if session.native_connected
+                    && (session.displays.is_empty() || session.displays.contains(&display))
+                {
+                    crate::native_bridge::emit_rgba(
+                        sid,
+                        display,
+                        rgba.raw.as_ptr(),
+                        rgba.raw.len(),
+                        rgba.w,
+                        rgba.h,
+                        rgba.align(),
+                    );
+                }
+            }
+        }
         let use_texture_render = self.use_texture_render.load(Ordering::Relaxed);
         self.on_rgba_flutter_texture_render(use_texture_render, display, rgba);
         if !use_texture_render {
@@ -885,6 +925,16 @@ impl InvokeUiSession for FlutterHandler {
     #[inline]
     #[cfg(feature = "vram")]
     fn on_texture(&self, display: usize, texture: *mut c_void) {
+        #[cfg(feature = "native")]
+        {
+            for (sid, session) in self.session_handlers.read().unwrap().iter() {
+                if session.native_connected
+                    && (session.displays.is_empty() || session.displays.contains(&display))
+                {
+                    crate::native_bridge::emit_texture(sid, display, texture);
+                }
+            }
+        }
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
         }
@@ -1439,6 +1489,42 @@ pub fn session_start_(
     }
 }
 
+#[cfg(feature = "native")]
+pub fn session_start_native(session_id: &SessionID, id: &str) -> ResultType<()> {
+    let mut is_connected = false;
+    let mut is_found = false;
+    for s in sessions::get_sessions() {
+        if let Some(h) = s.session_handlers.write().unwrap().get_mut(session_id) {
+            is_connected = h.native_connected || h.event_stream.is_some();
+            h.native_connected = true;
+            is_found = true;
+            break;
+        }
+    }
+    if !is_found {
+        bail!(
+            "No session with peer id {}, session id: {}",
+            id,
+            session_id.to_string()
+        );
+    }
+
+    if let Some(session) = sessions::get_session_by_session_id(session_id) {
+        let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;
+        if !is_connected && is_first_ui_session {
+            log::info!("Native session {} start", id);
+            let session = (*session).clone();
+            std::thread::spawn(move || {
+                let round = session.connection_round_state.lock().unwrap().new_round();
+                io_loop(session, round);
+            });
+        }
+        Ok(())
+    } else {
+        bail!("No session with peer id {}", id)
+    }
+}
+
 #[inline]
 fn try_send_close_event(event_stream: &Option<StreamSink<EventToUI>>) {
     if let Some(stream) = &event_stream {
@@ -1814,6 +1900,10 @@ pub fn get_adapter_luid() -> Option<i64> {
 
 #[cfg(feature = "vram")]
 pub fn get_adapter_luid() -> Option<i64> {
+    #[cfg(feature = "native")]
+    if let Some(luid) = crate::native_bridge::get_adapter_luid() {
+        return Some(luid);
+    }
     if !crate::ui_interface::use_texture_render() {
         return None;
     }
@@ -1853,6 +1943,8 @@ pub fn push_session_event(session_id: &SessionID, name: &str, event: Vec<(&str, 
 
 #[inline]
 pub fn push_global_event(channel: &str, event: String) -> Option<bool> {
+    #[cfg(feature = "native")]
+    crate::native_bridge::emit_global_event(channel, &event);
     Some(GLOBAL_EVENT_STREAM.read().unwrap().get(channel)?.add(event))
 }
 

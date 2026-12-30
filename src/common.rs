@@ -1236,6 +1236,19 @@ pub fn get_app_name() -> String {
     hbb_common::config::APP_NAME.read().unwrap().clone()
 }
 
+/// Returns the installed native application/bundle name (`RemoteControl` when built with the
+/// `native` feature), while `get_app_name()` remains `"RustDesk"` so config directories,
+/// 9-digit device IDs, permanent passwords, and peer TOML files migrate in place seamlessly.
+#[inline]
+pub fn get_bundle_app_name() -> String {
+    let configured = get_app_name();
+    if cfg!(feature = "native") && configured == "RustDesk" {
+        "RemoteControl".to_owned()
+    } else {
+        configured
+    }
+}
+
 #[inline]
 pub fn is_rustdesk() -> bool {
     hbb_common::config::APP_NAME.read().unwrap().eq("RustDesk")
@@ -1251,7 +1264,7 @@ pub fn get_full_name() -> String {
     format!(
         "{}.{}",
         hbb_common::config::ORG.read().unwrap(),
-        hbb_common::config::APP_NAME.read().unwrap(),
+        get_bundle_app_name(),
     )
 }
 
