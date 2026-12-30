@@ -12,7 +12,7 @@ impl flutter_rust_bridge::IntoDart for EventToUI {
     }
 }
 
-impl flutter_rust_bridge::IntoIntoDart<EventToUI> for EventToUI {
+impl flutter_rust_bridge::rust2dart::IntoIntoDart<EventToUI> for EventToUI {
     fn into_into_dart(self) -> Self {
         self
     }
